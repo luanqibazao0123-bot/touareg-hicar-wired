@@ -17,6 +17,10 @@
   <img src="docs/media/appconnect_home.jpg" alt="大众途锐 CR7 原厂中控屏 App-Connect 界面：Android Auto / Apple CarPlay / ICCOA CarLink / HUAWEI HiCar 四协议同框" width="80%">
   <br>
   <sub>实车效果：原厂 App-Connect 主界面中 HUAWEI HiCar（第 3 槽位）与 Apple CarPlay、ICCOA CarLink 同框共存</sub>
+  <br><br>
+  <img src="docs/media/hicar_usage_music.jpg" alt="大众途锐 CR7 车机 HiCar 投屏实车使用：音乐卡片播放 + 百度地图安装提示" width="80%">
+  <br>
+  <sub>HiCar 投屏实车使用：车机音乐卡片与手机同步播放，导航未安装时弹窗引导安装百度地图</sub>
 </div>
 
 ---
