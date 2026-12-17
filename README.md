@@ -121,7 +121,28 @@ python tools/build_host_tests.py
 
 ---
 
-## 安装与卸载（车机端）
+## 安装
+
+> 首选 **U 盘免拆直刷**：免拆机、免 SSH，插盘即刷。刷机包下载自 [Release v2.0.9](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/tag/v2.0.9)。
+
+### 方式一：U 盘免拆直刷（推荐）
+
+1. **准备 U 盘**：全新、空白、容量 ≤ 32 GB 的 **FAT32** U 盘（不要 exFAT / NTFS，不要往旧安装盘上覆盖解压）。
+2. **解压到根目录**：下载 [touareg_hicar_usb_v2.0.9.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.9/touareg_hicar_usb_v2.0.9.zip)，把全部内容解压到 U 盘**第一层根目录**，确保第一层直接能看到 `Data/`、`Meta/`、`Mods/`、`Logs/`（不要多套一层文件夹；macOS 请清理自动生成的 `._*` 和 `.DS_Store`）。
+3. **上车插盘自动安装**：
+   - 安全弹出 U 盘 → 启动车辆（确保全过程不断电）→ 插入**前排扶手箱或中控下方的数据 USB 口**（后排仅充电口不可用，勿接拓展坞）。
+   - 约 10 秒后车机自动进入更新界面并重启安装（全程约 2–3 分钟，期间切勿拔盘或熄火）。
+   - 屏幕提示「更新完成 / 移除介质」后拔出 U 盘即可生效（切勿把刷机 U 盘长期插在车上）。
+4. **连接华为 / 荣耀手机**：
+   - 【重要】连接前先关闭手机「开发者选项 → USB 调试」（开启 USB 调试会导致手机枚举在调试模式，无法切入有线 HiCar）。
+   - 用高速数据线连接车机前排原厂数据 USB 口；首次连接按手机弹窗确认 6 位 PIN 授权，后续插线自动免码无感重连。
+   - 支持 `1664×736@60fps` 宽屏卡片布局、多指触控缩放、方向盘切歌/接挂电话、短按语音键唤醒小艺、5 连击顶部状态栏应急撤防。
+
+**一键无损卸载**：下载 [touareg_hicar_uninstall_usb_v2.0.9.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.9/touareg_hicar_uninstall_usb_v2.0.9.zip) 解压到 FAT32 盘根目录插车刷一次即可（若与 ICCOA CarLink 共存，会自动保留其配置不被误删）；或在刷机盘 `Mods/VW_HiCar/` 内新建空文件 `uninstall.txt` 再插车刷一次。
+
+**免 SSH 抓日志**：在空 FAT32 盘根目录新建 `hicar_logs`（全小写）文件夹插车，即可导出 `hicar_debug.log` 等运行日志。完整说明见 [`deploy/modkit_usb/README_USB_CN.txt`](deploy/modkit_usb/README_USB_CN.txt)。
+
+### 方式二：车机端脚本（开发 / SSH 场景）
 
 ```sh
 # 安装 / 原地升级（v1.x/v2.0.x -> v2.0.9，幂等）
@@ -137,7 +158,7 @@ sh deploy/uninstall_hicar.sh
 sh deploy/rollback_hicar_v20.sh
 ```
 
-安装脚本遵循严格的 QNX 6.6 / P2878 安全规则：纯 POSIX sh + awk（零 bashism）、Unix LF、写盘前校验、首次备份、`sync && mount -ur` 兜底。
+安装脚本遵循严格的 QNX 6.6 / P2878 安全规则：纯 POSIX sh + awk（零 bashism）、Unix LF、写盘前校验、首次备份、`sync && mount -ur` 兜底。U 盘刷机包由 `tools/package_usb_modkit.py` 基于上游 [LawPaul/MH2p_SD_ModKit](https://github.com/LawPaul/MH2p_SD_ModKit)（CC BY-NC-SA 4.0）的 `Data/` + `Meta/` 引导框架打包。
 
 ---
 
@@ -169,6 +190,7 @@ sh /mnt/persist_new/backup/hicar_icon/uninstall_hicar_icon.sh
 - [OpenHC](https://github.com/timoxd7/openhc) — 只读参考实现（core / nearby / auth / dmsdp / hisight / session）
 - HiPlay — 有线 HiCar 实车排障记录（HICAR_WIRED / HICAR_AUDIO / HICAR_KEYS 等）
 - [a78c7/touareg-cn-carplay-mods](https://github.com/a78c7/touareg-cn-carplay-mods) — 途锐 CR7 车机改装的先行探索与思路借鉴
+- [LawPaul/MH2p_SD_ModKit](https://github.com/LawPaul/MH2p_SD_ModKit) — U 盘 `Data/` + `Meta/` 免拆直刷引导框架（CC BY-NC-SA 4.0）
 - 第三方库：cjson、ed25519、faad2、mbedtls（各自保留其原始许可证）
 
 ## License
