@@ -1,0 +1,162 @@
+# Touareg HiCar Wired
+
+[![Release](https://img.shields.io/badge/release-v2.0.9-blue.svg)](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases)
+[![Platform](https://img.shields.io/badge/target-QNX%206.6%20ARMv7%20(MH2p)-0078D4.svg)](#适配环境与支持机型)
+[![Protocol](https://img.shields.io/badge/protocol-HiCar%20Wired%20USB%20NCM-CB3E32.svg)](#系统架构)
+[![License](https://img.shields.io/badge/license-GPL--2.0-green.svg)](LICENSE)
+
+**大众途锐 CR7（MH2p / QNX 6.6）原厂车机原生有线华为 HiCar 互联方案** — 无需外接互联盒子，通过车机原厂 USB 接口直接连接华为 / 荣耀（HarmonyOS）手机，以 **USB CDC-NCM 虚拟以太网** 承载完整的华为 HiCar 有线协议栈（Nearby → HiChain → DMSDP → HiSight），在 15 英寸原厂中控屏上实现 **60fps 硬件解码投屏、多点触控与 UIBC 反控、全双工通话与立体声媒体**，并与原厂 Apple CarPlay、Touareg ICCOA CarLink **三协议零冲突共存**。
+
+> **纯 C11 原生实现**：本项目完整实现华为 HiCar 有线协议栈的字节级线协议，运行于 QNX 6.6 ARMv7-A softfp，**不依赖任何闭源 `.so` 或第三方车机扩展插件**，仅链接 `libc.so.3` 与 QNX 原生库。
+
+---
+
+## 核心特性
+
+- **零外接盒子、纯原生有线 HiCar**：以 USB Vendor Control 触发 + CDC-NCM 虚拟以太网替代无线版 BLE/RFCOMM/Wi-Fi P2P，一旦 NCM 网卡建通，上层 Nearby/HiChain/DMSDP/HiSight 与无线版共享同一套字节规范。
+- **完整字节级协议栈（逐行核实自只读参考源码）**：
+  - **Nearby 控制通道**（TCP 40001，`0x7F` 明文帧 + TLV）→ **HiChain 认证**（业务 19，TCP 40002，PAKE/STS 首次绑定与快速回连，AES-128-CTR 会话密钥）→ **DMSDP 通道**（业务 20，TCP 40003/40004）→ **HiSight**（RTSP + H.264 视频 + UIBC 触控反控，车机主动 TCP 连接手机）。
+  - 完整规范见 [`docs/HICAR_WIRE_SPEC.md`](docs/HICAR_WIRE_SPEC.md)（108 KB，含全部字节偏移、魔数、TLV 标签、多项式、测试向量）。
+- **Tegra K1 硬件解码 + 原生视口融合**：声明 `1664×736@60fps`（16 像素对齐，命中 HarmonyOS `lg` 宽屏卡片布局），直连 QNX 硬件解码器，锁 H.264/AVC 编码。
+- **USB 双模蓝牙 Hub + 5GHz Wi-Fi 并存**：RTL8761B（`0BDA:8771`）蓝牙 Hub、bcm0 5GHz Wi-Fi AP、BT HFP 来电唤醒、`:6036` 扫码配对等多通道协同，覆盖有线数据传输与无线音频/近场场景。
+- **原厂交互无缝集成**：多点触控 + UIBC 反控、方向盘按键联动、日夜模式与挡位/车速传感器同步，隐藏闲置 MirrorLink 图标（`/tmp/hicar_show_mirrorlink` 一键还原）。
+- **三协议零冲突共存**：绝对不触碰 Apple `0x05AC`，与 CarPlay、ICCOA CarLink 自动检测与让位；皮肤包将第 3 槽位 MirrorLink 原位换标为 HiCar 图标，三图标同框。
+- **安全护栏**：安装前 `FILE_SIZES` + `SHA256SUMS` + ELF/JAR 魔数 + MH2p 环境审计，NOR Flash 写前校验、只读回挂，一键无损卸载恢复原厂配置。
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    Phone["华为/荣耀手机 (HarmonyOS)\nUSB CDC-NCM 虚拟以太网"]
+    Phone <-->|"USB Vendor Control 触发\nNTB16 收发 + ARP"| NCM["hicar_usb_ncm\n192.168.66.150 (CDC-NCM)"]
+    NCM <-->|"TCP 40001\n0x7F 明文帧 + TLV"| Nearby["hicar_nearby\nNearby 控制通道"]
+    Nearby <-->|"TCP 40002\n业务19 hicarAuth"| HiChain["hicar_auth\nHiChain PAKE/STS + AES-128-CTR"]
+    HiChain <-->|"TCP 40003/40004\n业务20 DMSDP"| DMSDP["hicar_dmsdp\nDMSDP 控制通道"]
+    DMSDP -->|"RTSP + H.264 + UIBC\n车机主动连手机"| HiSight["hicar_hisight\nHiSight 视频/反控"]
+    HiSight -->|"H.264"| NvDec["hicar_nvdec\nTegra K1 硬件解码 & QNX Screen"]
+    HiSight -->|"AAC/PCM"| Audio["hicar_audio\nFAAD2 + 混音 + ALSA"]
+    HiSight <-->|"UDP 127.0.0.1:50431\n触控/视口/按键"| Vehicle["hicar_vehicle"]
+    Vehicle <--> Bridge["VWHicarBridge.jar\n(OSGi 桥接)"]
+    HiSight <--> BT["hicar_bt_dual\nRTL8761B 双模蓝牙"]
+    HiSight <--> WiFi["hicar_wifi_ap\nbcm0 5GHz AP"]
+```
+
+---
+
+## 协议栈与端口拓扑
+
+| 序号 | 通道 | 协议 | 连接方向 | 端口 | 加密 |
+|---|---|---|---|---|---|
+| 1 | Nearby 控制通道 | TCP | 手机 → 车机 | `40001` | 明文（`TLV 6 = 0`） |
+| 2 | 业务 19 `hicarAuth` | TCP | 手机 → 车机 | `40002` | 裸 JSON（HiChain 内层 GCM） |
+| 3 | 业务 20 入口 `DMSDP` | TCP | 手机 → 车机 | `40003` | 明文 `0x7F` |
+| 4 | DMSDP 控制通道 | TCP | 手机 → 车机 | `40004` | 切 `0xAB` AES-128-CTR |
+| 5 | HiSight RTSP 控制 | TCP | 车机 → 手机 | `rtspPort` | `BE32` + AES-128-CTR |
+| 6 | HiSight 视频流 | TCP | 车机 → 手机 | `server_port` | `BE32` + RTP/PES + AES-128-CTR |
+| 7 | HiSight UIBC 反控 | TCP | 车机 → 手机 | `remotectl_port` | `0x00\|cat\|BE16(len)` + AES-128-CTR |
+
+**途锐 CR7（MH2p / CN P2878）固化协议参数**：车型码 `00040A04`、车机固定 IPv4 `192.168.66.150`（严格 14 字节 ASCII）、虚拟以太网 MAC `02:4F:48:43:00:01`、声明分辨率 `1664×736@60fps`、DPI `260`（逻辑密度 `1.625`）、编码器锁 H.264（`codecs = 1`）。
+
+---
+
+## 适配环境与支持机型
+
+| 项目 | 说明 |
+|---|---|
+| **已验证车型与车机** | 2019–2023 大众途锐 CR7（MH2p / QNX 6.6，实车验证固件 `MH2p_CN_VWG36_P2878`） |
+| **已验证连接方式** | 原厂中控 USB 数据口有线连接（USB CDC-NCM 虚拟以太网） |
+| **支持手机系统** | HarmonyOS 3.0 / 4.x、HarmonyOS NEXT 5.0.0.126 SP8+ / 6.0（含 Mate 80 Pro Max 实车验证路径） |
+| **支持手机品牌** | 华为（VID `0x12D1`）、荣耀（VID `0x339B`）支持有线 HiCar 的机型 |
+| **原厂 CarPlay 共存** | 完全共存；iPhone 有线/无线接入时自动让位，不修改 Apple `0x05AC` 配置 |
+| **ICCOA CarLink 共存** | 与 [touareg-iccoa](https://github.com/luanqibazao0123-bot/touareg-iccoa) 三槽位零冲突 |
+| **开机自启** | 支持通过 ModKit Persist Hook 以 `root` 自动拉起并守护 |
+
+---
+
+## 目录结构
+
+```
+touareg-hicar-wired/
+├── src/               # 核心 C11 协议栈源码（hicar_*.c/h）
+├── docs/              # HICAR_WIRE_SPEC.md 字节级线协议规范（108 KB）
+├── third_party/       # 第三方开源库（cjson / ed25519 / faad2 / mbedtls）
+├── tools/             # 构建与打包脚本（build_qnx.py / package_*.py）
+├── deploy/            # 车机端安装 / 卸载 / 状态 / 回滚脚本
+├── java_bridge/       # VWHicarBridge OSGi 桥接（Java 1.4 / IBM J9）
+├── skin_pack/         # 增量换标皮肤包（MirrorLink → HiCar 图标）
+└── tests/             # 主机端 E2E / 加密 / 无线协议测试
+```
+
+## 编译
+
+### QNX 目标（车机）
+
+```sh
+python tools/build_qnx.py
+```
+
+### 主机端测试（Linux/macOS 沙箱验证）
+
+```sh
+python tools/build_host_tests.py
+```
+
+构建产物与发布包由 `tools/package_release.py` / `tools/package_usb_modkit.py` 打包，输出至 `dist/`（不纳入版本库，发布请使用 GitHub Releases）。
+
+---
+
+## 安装与卸载（车机端）
+
+```sh
+# 安装 / 原地升级（v1.x/v2.0.x -> v2.0.9，幂等）
+sh deploy/install_hicar.sh
+
+# 查看运行状态
+sh deploy/status_hicar.sh
+
+# 一键无损卸载，100% 恢复原厂配置
+sh deploy/uninstall_hicar.sh
+
+# 回滚到 v2.0 快照
+sh deploy/rollback_hicar_v20.sh
+```
+
+安装脚本遵循严格的 QNX 6.6 / P2878 安全规则：纯 POSIX sh + awk（零 bashism）、Unix LF、写盘前校验、首次备份、`sync && mount -ur` 兜底。
+
+---
+
+## 皮肤换标包（skin_pack）
+
+将 App-Connect 第 3 槽位闲置的 **MirrorLink** 原位替换为原厂风 **HUAWEI HiCar** 图标，与 CarPlay（槽位 1）、ICCOA CarLink（槽位 2）三图标同框零冲突。零依赖纯 C11 增量换标器 `hicar_skin_patcher` 只替换 11 个 MirrorLink 专属 Logo 块，其余 3,430 个块逐字节原样保留，全程离线校验后原子切换。
+
+```sh
+# 解压并安装（图标 + 5 语种文本 + 写入 icon_on_mirrorlink 放行标志）
+tar -xvf skin_pack/touareg_hicar_icon_v1.0.tar
+sh touareg_hicar_icon_v1.0/install_hicar_icon.sh
+
+# 一键无损还原（仅还原 MirrorLink 槽位）
+sh /mnt/persist_new/backup/hicar_icon/uninstall_hicar_icon.sh
+```
+
+详见 [`skin_pack/README.md`](skin_pack/README.md)。
+
+---
+
+## 免责声明
+
+本项目仅用于**个人技术研究与学习**，逆向工程结论来自对只读参考源码（OpenHC、HiPlay）与实车排障记录的逐行核实。**本项目与华为技术有限公司无任何关联**，不提供任何商业用途授权或技术支持。请勿将本项目用于违反当地法律法规、侵犯第三方知识产权或影响行车安全的用途。**因使用本项目造成的任何车辆损坏、设备故障、数据丢失或其他损失，作者不承担任何责任。**
+
+---
+
+## 致谢
+
+- [OpenHC](https://github.com/timoxd7/openhc) — 只读参考实现（core / nearby / auth / dmsdp / hisight / session）
+- HiPlay — 有线 HiCar 实车排障记录（HICAR_WIRED / HICAR_AUDIO / HICAR_KEYS 等）
+- [a78c7/touareg-cn-carplay-mods](https://github.com/a78c7/touareg-cn-carplay-mods) — 途锐 CR7 车机改装的先行探索与思路借鉴
+- 第三方库：cjson、ed25519、faad2、mbedtls（各自保留其原始许可证）
+
+## License
+
+[GPL-2.0](LICENSE) — 本项目遵循 GNU General Public License v2.0 开源协议。

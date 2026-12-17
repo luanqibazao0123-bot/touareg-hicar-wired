@@ -1,0 +1,28 @@
+# Build outputs & local artifacts
+build/
+dist/
+java_bridge/build/
+java_bridge/dist/
+skin_pack/build/
+*.o
+*.obj
+*.exe
+*.pdb
+*.lib
+*.log
+
+# Local toolchains & sysroots
+qnx-sysroot/
+java_bridge/tools/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.venv/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
