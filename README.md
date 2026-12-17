@@ -11,6 +11,16 @@
 
 ---
 
+## 实车效果
+
+<div align="center">
+  <img src="docs/media/appconnect_home.jpg" alt="大众途锐 CR7 原厂中控屏 App-Connect 界面：Android Auto / Apple CarPlay / ICCOA CarLink / HUAWEI HiCar 四协议同框" width="80%">
+  <br>
+  <sub>实车效果：原厂 App-Connect 主界面中 HUAWEI HiCar（第 3 槽位）与 Apple CarPlay、ICCOA CarLink 同框共存</sub>
+</div>
+
+---
+
 ## 核心特性
 
 - **零外接盒子、纯原生有线 HiCar**：以 USB Vendor Control 触发 + CDC-NCM 虚拟以太网替代无线版 BLE/RFCOMM/Wi-Fi P2P，一旦 NCM 网卡建通，上层 Nearby/HiChain/DMSDP/HiSight 与无线版共享同一套字节规范。
