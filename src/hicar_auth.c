@@ -1342,20 +1342,44 @@ static int handle_sts_m17(hicar_auth_t *auth, const cJSON *payload,
     (void)json_get_int_flex(payload, "peerUserType", &req_peer_ut);
     HICAR_LOGD(TAG, "STS M17: peerUserType=%d keyLength=%d", req_peer_ut, req_key_len);
 
-    /* Compute serviceId from pkgName + hex-decoded serviceType if supplied, else default */
+    /* Compute serviceId from pkgName + hex-decoded serviceType if supplied, else default.
+     * Note (Issue #1): First-time PAKE+Exchange does not carry pkgName/serviceType, so records
+     * are stored under auth->default_service_id. Newer HarmonyOS/HiCar phones (e.g. 15.2.x) may
+     * send a different pkgName/serviceType in STS M17; keep computing sid first and safely fall
+     * back to default_service_id when lookup misses. Full X25519+Ed25519+GCM verification still
+     * executes unconditionally. */
     uint8_t sid[32];
     memcpy(sid, auth->default_service_id, 32u);
+    const char *m17_pkg = "";
+    const char *m17_st_hex = "";
+    char m17_st_ascii[64];
+    m17_st_ascii[0] = '\0';
+    bool m17_computed_sid = false;
+
     const cJSON *j_pkg = cJSON_GetObjectItemCaseSensitive(payload, "pkgName");
     const cJSON *j_st  = cJSON_GetObjectItemCaseSensitive(payload, "serviceType");
+    if (cJSON_IsString(j_pkg) && j_pkg->valuestring[0] != '\0') {
+        m17_pkg = j_pkg->valuestring;
+    }
+    if (cJSON_IsString(j_st) && j_st->valuestring[0] != '\0') {
+        m17_st_hex = j_st->valuestring;
+    }
     if (cJSON_IsString(j_pkg) && cJSON_IsString(j_st)) {
         uint8_t st_raw[128];
         size_t st_len = 0u;
         if (hex_to_bytes_dyn(j_st->valuestring, st_raw, sizeof(st_raw) - 1u, &st_len) == HICAR_OK) {
             st_raw[st_len] = '\0';
-            (void)hicar_auth_compute_service_id(j_pkg->valuestring, (const char *)st_raw, sid);
+            size_t copy_n = HICAR_MIN(st_len, sizeof(m17_st_ascii) - 1u);
+            for (size_t i = 0u; i < copy_n; i++) {
+                unsigned char ch = st_raw[i];
+                m17_st_ascii[i] = (ch >= 0x20u && ch <= 0x7Eu) ? (char)ch : '.';
+            }
+            m17_st_ascii[copy_n] = '\0';
+            if (hicar_auth_compute_service_id(j_pkg->valuestring, (const char *)st_raw, sid) == HICAR_OK) {
+                m17_computed_sid = true;
+            }
         }
     }
-    memcpy(auth->sts_service_id, sid, 32u);
 
     /* Optional peerAuthId (hex-encoded 64B ASCII -> decode to 64B ASCII) */
     const cJSON *j_paid = cJSON_GetObjectItemCaseSensitive(payload, "peerAuthId");
@@ -1383,13 +1407,59 @@ static int handle_sts_m17(hicar_auth_t *auth, const cJSON *payload,
     }
 
     const char *self_id = auth->cfg.identity.device_id_hex;
+    char def_sid_hex[65], m17_sid_hex[65];
+    bytes_to_hex_upper(auth->default_service_id, 32u, def_sid_hex);
+    bytes_to_hex_upper(sid, 32u, m17_sid_hex);
+
     const hicar_trust_identity_t *self_ident =
         hicar_trust_store_find_identity(&auth->trust, sid, self_id);
     const hicar_trust_peer_t *peer_ident =
         hicar_trust_store_find_peer(&auth->trust, sid, auth->peer_id);
+
+    if ((!self_ident || !peer_ident) &&
+        memcmp(sid, auth->default_service_id, 32u) != 0) {
+        const hicar_trust_identity_t *fb_self =
+            hicar_trust_store_find_identity(&auth->trust, auth->default_service_id, self_id);
+        const hicar_trust_peer_t *fb_peer =
+            hicar_trust_store_find_peer(&auth->trust, auth->default_service_id, auth->peer_id);
+        if (fb_self && fb_peer) {
+            HICAR_LOGW(TAG,
+                       "STS M17: serviceId mismatch (pkg='%s' st='%s' m17Sid=%.16s... != defSid=%.16s...) "
+                       "-> safely fell back to default_service_id (self=1 peer=1)",
+                       m17_pkg, m17_st_ascii, m17_sid_hex, def_sid_hex);
+            memcpy(sid, auth->default_service_id, 32u);
+            self_ident = fb_self;
+            peer_ident = fb_peer;
+        }
+    }
+
+    memcpy(auth->sts_service_id, sid, 32u);
+
     if (!self_ident || !peer_ident) {
-        HICAR_LOGW(TAG, "STS M17: missing trust record (self=%d peer=%d)",
-                   self_ident ? 1 : 0, peer_ident ? 1 : 0);
+        char stored_id_sid[19] = "none";
+        char stored_peer_sid[19] = "none";
+        char stored_peer_aid[19] = "none";
+        if (auth->trust.identity_count > 0u) {
+            char tmp_hex[65];
+            bytes_to_hex_upper(auth->trust.identities[0].service_id, 32u, tmp_hex);
+            snprintf(stored_id_sid, sizeof(stored_id_sid), "%.16s", tmp_hex);
+        }
+        if (auth->trust.peer_count > 0u) {
+            char tmp_hex[65];
+            bytes_to_hex_upper(auth->trust.peers[0].service_id, 32u, tmp_hex);
+            snprintf(stored_peer_sid, sizeof(stored_peer_sid), "%.16s", tmp_hex);
+            snprintf(stored_peer_aid, sizeof(stored_peer_aid), "%.16s", auth->trust.peers[0].auth_id);
+        }
+        HICAR_LOGW(TAG,
+                   "STS M17: missing trust record (self=%d peer=%d id_cnt=%zu peer_cnt=%zu "
+                   "defSid=%.16s... m17Sid=%.16s... comp=%d pkg='%s' stHex='%.32s' st='%s' "
+                   "storedIdSid=%s... storedPeerSid=%s... selfId=%.16s... peerId=%.16s... storedPeerId=%s...)",
+                   self_ident ? 1 : 0, peer_ident ? 1 : 0,
+                   auth->trust.identity_count, auth->trust.peer_count,
+                   def_sid_hex, m17_sid_hex, m17_computed_sid ? 1 : 0,
+                   m17_pkg, m17_st_hex, m17_st_ascii,
+                   stored_id_sid, stored_peer_sid,
+                   self_id, auth->peer_id, stored_peer_aid);
         return auth_fail_with_err(auth, HICHAIN_ERR_SERVICE_CONFIRM, out_json, out_cap, out_res);
     }
     memcpy(auth->sts_peer_ed_pub, peer_ident->pub_key, 32u);

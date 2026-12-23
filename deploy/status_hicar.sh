@@ -1,5 +1,5 @@
 #!/bin/sh
-# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) Huawei HiCar Read-Only Diagnostics v2.0.9
+# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) Huawei HiCar Read-Only Diagnostics v2.0.10
 # 100% backward-compatible with v1.2 status output + v2.0 Wireless Dual-Mode block:
 #   - 0BDA:8771 Dual-Mode BT Hub & /tmp/touareg_bt_hub.port
 #   - :50441 ICCOA shared proxy & :6036/qr wireless pairing page
@@ -40,7 +40,7 @@ get_size() {
 }
 
 echo "================================================================"
-echo " Touareg CR7 Huawei HiCar v2.0.9 Dual-Mode Health & Status"
+echo " Touareg CR7 Huawei HiCar v2.0.10 Dual-Mode Health & Status"
 echo "================================================================"
 
 echo "--- 0. ModKit Root Persist Autostart ---"

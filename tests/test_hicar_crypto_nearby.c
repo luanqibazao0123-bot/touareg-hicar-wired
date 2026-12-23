@@ -804,21 +804,12 @@ static void test_openhc_pake_sts_vectors_and_trust_roundtrip(void) {
     assert(hicar_auth_get_session_key(auth, pair_key));
     bytes_to_hex(pair_key, 16u, pair_key_hex);
     assert(strcmp(pair_key_hex, "4AAA3341D2F8238CEFAE3F118D1259DF") == 0);
-    hicar_auth_destroy(auth);
 
-    /* ---- Trust.json Persistence Round-Trip + Vector B (STS Reconnect) ---- */
+    /* ---- Issue #1 Regression A: Same-instance PAKE+Exchange -> reset_session -> immediate STS ---- */
     seq_rng_t sts_rng;
     seq_rng_init(&sts_rng, "openhc-vector/sts/car");
-    cfg.rng_fn   = seq_rng_next;
-    cfg.rng_user = &sts_rng;
-
-    /* Create brand new auth instance that loads trust.json from disk! */
-    hicar_auth_t *sts_auth = hicar_auth_create(&cfg, NULL);
-    assert(sts_auth != NULL);
-    assert(hicar_auth_get_trust_store(sts_auth)->identity_count == 1u);
-    assert(hicar_auth_get_trust_store(sts_auth)->peer_count == 1u);
-
-    /* ---- Vector B Step 1: Phone M17 -> Car M32785 (PROCESSING) ---- */
+    hicar_auth_reset_session(auth);
+    hicar_auth_set_rng(auth, seq_rng_next, &sts_rng);
     const char *sts_m17 =
         "{\"authForm\":0,\"message\":17,\"payload\":{"
         "\"challenge\":\"2AB36344F8A6B097DA6F42AB259C6871\","
@@ -842,11 +833,6 @@ static void test_openhc_pake_sts_vectors_and_trust_roundtrip(void) {
         "\"peerAuthId\":\"3030313132323333343435353636373738383939414142424343444445454646"
         "3030313132323333343435353636373738383939414142424343444445454646\","
         "\"peerUserType\":\"0\"}}";
-    assert(hicar_auth_process_hichain_msg(sts_auth, sts_m17, out, sizeof(out), &hc_res) == HICAR_OK);
-    assert(hc_res == HICHAIN_RES_PROCESSING);
-    assert(strcmp(out, exp_32785) == 0);
-
-    /* ---- Vector B Step 2: Phone M18 -> Car M32786 (END_SUCCESS) ---- */
     const char *sts_m18 =
         "{\"authForm\":0,\"message\":18,\"payload\":{\"authData\":"
         "\"B7342A5AD6D3C251A40901E30761194A32067DFCDC5E1FE6EBB4AD876DA79838"
@@ -855,6 +841,67 @@ static void test_openhc_pake_sts_vectors_and_trust_roundtrip(void) {
     const char *exp_32786 =
         "{\"authForm\":0,\"message\":32786,\"payload\":{\"authReturn\":"
         "\"381D82CB2C9A4C740EEFA682F64979DD513EE7BFDF8A0332AABAAC7CA3\"}}";
+    assert(hicar_auth_process_hichain_msg(auth, sts_m17, out, sizeof(out), &hc_res) == HICAR_OK);
+    assert(hc_res == HICHAIN_RES_PROCESSING && strcmp(out, exp_32785) == 0);
+    assert(hicar_auth_process_hichain_msg(auth, sts_m18, out, sizeof(out), &hc_res) == HICAR_OK);
+    assert(hc_res == HICHAIN_RES_END_SUCCESS && strcmp(out, exp_32786) == 0);
+
+    /* ---- Issue #1 Regression B: Mismatched pkgName/serviceType falls back safely to default_service_id ---- */
+    hicar_auth_reset_session(auth);
+    seq_rng_init(&sts_rng, "openhc-vector/sts/car");
+    const char *sts_m17_alt_sid =
+        "{\"authForm\":0,\"message\":17,\"payload\":{"
+        "\"challenge\":\"2AB36344F8A6B097DA6F42AB259C6871\","
+        "\"epk\":\"E05DE08F1BAD7FBC1975CA2C1D95470220445C9E2E635D7462ACC02A3A3A4C34\","
+        "\"operationCode\":2,"
+        "\"version\":{\"currentVersion\":\"1.0.0\",\"minVersion\":\"1.0.0\"},"
+        "\"pkgName\":\"com.huawei.ohos.hicar.other\","
+        "\"serviceType\":\"4849434152\","
+        "\"peerAuthId\":\"4646454544444343424241413939383837373636353534343333323231313030"
+        "4646454544444343424241413939383837373636353534343333323231313030\","
+        "\"peerUserType\":\"1\",\"keyLength\":\"16\"}}";
+    assert(hicar_auth_process_hichain_msg(auth, sts_m17_alt_sid, out, sizeof(out), &hc_res) == HICAR_OK);
+    assert(hc_res == HICHAIN_RES_PROCESSING && strcmp(out, exp_32785) == 0);
+    assert(hicar_auth_process_hichain_msg(auth, sts_m18, out, sizeof(out), &hc_res) == HICAR_OK);
+    assert(hc_res == HICHAIN_RES_END_SUCCESS && strcmp(out, exp_32786) == 0);
+
+    /* ---- Issue #1 Regression C: Untrusted peerAuthId MUST still be rejected (errorCode=4) ---- */
+    hicar_auth_reset_session(auth);
+    seq_rng_init(&sts_rng, "openhc-vector/sts/car");
+    const char *sts_m17_untrusted =
+        "{\"authForm\":0,\"message\":17,\"payload\":{"
+        "\"challenge\":\"2AB36344F8A6B097DA6F42AB259C6871\","
+        "\"epk\":\"E05DE08F1BAD7FBC1975CA2C1D95470220445C9E2E635D7462ACC02A3A3A4C34\","
+        "\"operationCode\":2,"
+        "\"version\":{\"currentVersion\":\"1.0.0\",\"minVersion\":\"1.0.0\"},"
+        "\"pkgName\":\"com.huawei.ohos.hicar.other\","
+        "\"serviceType\":\"4849434152\","
+        "\"peerAuthId\":\"3939393939393939393939393939393939393939393939393939393939393939"
+        "3939393939393939393939393939393939393939393939393939393939393939\","
+        "\"peerUserType\":\"1\",\"keyLength\":\"16\"}}";
+    assert(hicar_auth_process_hichain_msg(auth, sts_m17_untrusted, out, sizeof(out), &hc_res) == HICAR_OK);
+    assert(hc_res == HICHAIN_RES_END_FAILED);
+    assert(strcmp(out, "{\"message\":32896, \"payload\":{\"errorCode\":4}}") == 0);
+
+    hicar_auth_destroy(auth);
+
+    /* ---- Trust.json Persistence Round-Trip + Vector B (STS Reconnect) ---- */
+    seq_rng_init(&sts_rng, "openhc-vector/sts/car");
+    cfg.rng_fn   = seq_rng_next;
+    cfg.rng_user = &sts_rng;
+
+    /* Create brand new auth instance that loads trust.json from disk! */
+    hicar_auth_t *sts_auth = hicar_auth_create(&cfg, NULL);
+    assert(sts_auth != NULL);
+    assert(hicar_auth_get_trust_store(sts_auth)->identity_count == 1u);
+    assert(hicar_auth_get_trust_store(sts_auth)->peer_count == 1u);
+
+    /* ---- Vector B Step 1: Phone M17 -> Car M32785 (PROCESSING) ---- */
+    assert(hicar_auth_process_hichain_msg(sts_auth, sts_m17, out, sizeof(out), &hc_res) == HICAR_OK);
+    assert(hc_res == HICHAIN_RES_PROCESSING);
+    assert(strcmp(out, exp_32785) == 0);
+
+    /* ---- Vector B Step 2: Phone M18 -> Car M32786 (END_SUCCESS) ---- */
     assert(hicar_auth_process_hichain_msg(sts_auth, sts_m18, out, sizeof(out), &hc_res) == HICAR_OK);
     assert(hc_res == HICHAIN_RES_END_SUCCESS);
     assert(strcmp(out, exp_32786) == 0);

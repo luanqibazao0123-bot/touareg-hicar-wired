@@ -412,14 +412,14 @@ def run_sandbox_suite(tar_path: str, bash_bin: str) -> None:
                 "untouched_shas": {p: sha256_file(p) for p in untouched_assets},
             }
 
-        # Scenario 1: v1.2 -> v2.0.9 Zero-Regression Upgrade
+        # Scenario 1: v1.2 -> v2.0.10 Zero-Regression Upgrade
         sb1 = os.path.join(td, "sc1_upgrade")
         st1 = seed_v12_car(sb1)
         env1 = make_env(sb1)
         r1 = subprocess.run([bash_bin, inst_sh, "--no-reboot"], env=env1, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r1.returncode != 0:
             raise RuntimeError(f"Scenario 1 FAILED (rc={r1.returncode}):\n{r1.stdout}\n{r1.stderr}")
-        assert "INSTALL_OK: Touareg Huawei HiCar v2.0.9 READY" in r1.stdout, r1.stdout
+        assert "INSTALL_OK: Touareg Huawei HiCar v2.0.10 READY" in r1.stdout, r1.stdout
         assert sha256_file(st1["prev_bin_path"]) == sha256_file(os.path.join(pkg_dir, "touareg_hicard"))
         assert sha256_file(st1["prev_jar_path"]) == sha256_file(os.path.join(pkg_dir, "VWHicarBridge.jar"))
         rb_installed = os.path.join(sb1, "mnt_app/eso/bin/apps/touareg_hicar/rollback_hicar_v20.sh")
@@ -443,7 +443,7 @@ def run_sandbox_suite(tar_path: str, bash_bin: str) -> None:
         assert not any(".stage." in e for e in os.listdir(bak1))
         for p, old_sha in st1["untouched_shas"].items():
             assert sha256_file(p) == old_sha, f"Zero-touch asset modified: {p}"
-        print("  [PASS] Scenario 1: v1.2 -> v2.0.9 upgrade + ## comments + 0x0bda:0x8771 + 15 zero-touch assets OK!")
+        print("  [PASS] Scenario 1: v1.2 -> v2.0.10 upgrade + ## comments + 0x0bda:0x8771 + 15 zero-touch assets OK!")
 
         # Scenario 2: Idempotent 2nd Install
         si_after_1_sha = sha256_file(st1["si_path"])
