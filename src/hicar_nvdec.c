@@ -648,7 +648,13 @@ static int load_libs(void) {
     if (!g_scr.loaded) {
         g_scr.loaded = -1;
         const char *scands[] = { "libscreen.so.1", "/usr/lib/libscreen.so.1", NULL };
-        for (int i = 0; scands[i] && !g_scr.h; i++) g_scr.h = dlopen(scands[i], RTLD_NOW);
+        for (int attempt = 0; attempt < 2 && !g_scr.h; attempt++) {
+            for (int i = 0; scands[i] && !g_scr.h; i++) g_scr.h = dlopen(scands[i], RTLD_NOW);
+            if (!g_scr.h && attempt == 0) {
+                nv_log("WARN dlopen(libscreen.so.1) attempt 1 failed (%s), retrying in 200ms", dlerror());
+                nv_sleep_ms(200u);
+            }
+        }
         if (!g_scr.h) {
             nv_log("ERR dlopen(libscreen.so.1): %s", dlerror());
             return -1;

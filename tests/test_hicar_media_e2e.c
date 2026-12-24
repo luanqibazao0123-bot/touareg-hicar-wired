@@ -448,21 +448,21 @@ static void test_suite1_dmsdp_unit(void) {
     CHECK(props != NULL);
     CHECK(cJSON_GetObjectItemCaseSensitive(props, "1005")->valueint == 1664);
     CHECK(cJSON_GetObjectItemCaseSensitive(props, "1006")->valueint == 736);
-    CHECK(cJSON_GetObjectItemCaseSensitive(props, "1011")->valueint == 260);
+    CHECK(cJSON_GetObjectItemCaseSensitive(props, "1011")->valueint == 220);
     CHECK(cJSON_GetObjectItemCaseSensitive(props, "1015")->valueint == 60);
     CHECK(cJSON_GetObjectItemCaseSensitive(props, "1014")->valueint == 1);
     CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(props, "2003")->valuestring, "00040A04") == 0);
     CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(props, "5002")));
-    /* Verify 1664 / (260/160) = 1024vp > 840vp hits lg widescreen */
-    CHECK((1664.0 / (260.0 / 160.0)) > 840.0);
+    /* Verify 1664 / (220/160) = 1210vp > 840vp hits lg widescreen */
+    CHECK((1664.0 / (220.0 / 160.0)) > 840.0);
     cJSON_Delete(di);
 
-    /* display1 (4001=1.625) */
+    /* display1 (4001=1.375) */
     CHECK(hicar_dmsdp_build_service_info_json(&dcfg, HICAR_DMSDP_SVC_DISPLAY, json, sizeof(json)) > 0);
     cJSON *disp = cJSON_Parse(json);
     CHECK(disp != NULL && cJSON_GetObjectItemCaseSensitive(disp, "serviceType")->valueint == 8);
     cJSON *dp = cJSON_GetObjectItemCaseSensitive(disp, "properties");
-    CHECK(cJSON_GetObjectItemCaseSensitive(dp, "4001")->valuedouble == 1.625);
+    CHECK(cJSON_GetObjectItemCaseSensitive(dp, "4001")->valuedouble == 1.375);
     CHECK(cJSON_GetObjectItemCaseSensitive(dp, "1009")->valueint == 1664);
     CHECK(cJSON_GetObjectItemCaseSensitive(dp, "1010")->valueint == 736);
     cJSON_Delete(disp);
@@ -1668,12 +1668,12 @@ static void test_suite3_full_loopback_e2e(void) {
     CHECK(strstr(rtxt, "OPTIONS * RTSP/1.0") != NULL);
     phone_rtsp_send(rtsp_fd, true, sts_final_key, "RTSP/1.0 200 OK\r\nCseq: 2\r\n\r\n");
 
-    /* GET_PARAMETER -> verify Touareg 1664x736@60 dpi=260 AND constant his_uibc_capability */
+    /* GET_PARAMETER -> verify Touareg 1664x736@60 dpi=220 AND constant his_uibc_capability */
     phone_rtsp_send(rtsp_fd, true, sts_final_key,
         "GET_PARAMETER * RTSP/1.0\r\nCSeq: 3\r\nContent-Type: text/parameters\r\n\r\n"
         "his_version\r\nhis_video_formats\r\nhis_uibc_capability\r\n");
     (void)phone_rtsp_recv(rtsp_fd, true, sts_final_key, rtxt, sizeof(rtxt));
-    CHECK(strstr(rtxt, "his_video_formats: codecs 1;fps 60;dpi 260;scr-w 1664;scr-h 736;width 1664;height 736") != NULL);
+    CHECK(strstr(rtxt, "his_video_formats: codecs 1;fps 60;dpi 220;scr-w 1664;scr-h 736;width 1664;height 736") != NULL);
     CHECK(strstr(rtxt, "his_uibc_capability: input_category_list=GENERIC") != NULL);
 
     /* Unknown SET_PARAMETER with underscore header his_heartbeat -> MUST reply 200 OK! */

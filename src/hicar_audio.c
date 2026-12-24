@@ -4101,9 +4101,10 @@ static size_t mixer_pull_locked(hicar_audio_t *ctx, int16_t *out_stereo, size_t 
             ring_gain_q8   = HICAR_AUDIO_GAIN_CALL_RING_Q8;
             prompt_gain_q8 = HICAR_AUDIO_GAIN_CALL_PROMPT_Q8;
         } else if (mic_on) {
+            /* Issue #2 fix: duck background music_bus only (-24dB AEC), keep voice/ring audible! */
             music_gain_q8  = mic_q8;
-            voice_gain_q8  = mic_q8;
-            ring_gain_q8   = mic_q8;
+            voice_gain_q8  = (mic_q8 == 0) ? 0 : HICAR_AUDIO_GAIN_CALL_OV_Q8;
+            ring_gain_q8   = (mic_q8 == 0) ? 0 : HICAR_AUDIO_GAIN_CALL_RING_Q8;
             prompt_gain_q8 = (mic_q8 == 0) ? 0 : HICAR_AUDIO_GAIN_CALL_PROMPT_Q8;
         } else {
             music_gain_q8  = duck_now ? HICAR_AUDIO_GAIN_DUCK_Q8 : HICAR_AUDIO_GAIN_FULL_Q8;
@@ -4850,6 +4851,26 @@ static void au_mic_emit_pcm_block(hicar_audio_t *ctx, const uint8_t *buf, size_t
     }
     au_mutex_unlock(&ctx->mx);
 
+    /* Lightweight MIC capture peak diagnostic (~1/sec @ 20ms blocks) */
+    {
+        static uint32_t s_mic_log_blocks = 0u;
+        static int32_t  s_mic_log_peak   = 0;
+        const int16_t *sp = (const int16_t *)buf;
+        size_t nsamp = len_bytes / 2u;
+        for (size_t i = 0u; i < nsamp; i++) {
+            int32_t av = (sp[i] < 0) ? -(int32_t)sp[i] : (int32_t)sp[i];
+            if (av > s_mic_log_peak) s_mic_log_peak = av;
+        }
+        s_mic_log_blocks++;
+        if (s_mic_log_blocks >= 50u) {
+            au_log("MIC uplink stats: blocks=%u peak=%d rate=%dHz ch=%d fmt=%s",
+                   (unsigned)s_mic_log_blocks, (int)s_mic_log_peak, eff_rate, eff_ch,
+                   (fmt == HICAR_MIC_FMT_AAC) ? "AAC" : "PCM");
+            s_mic_log_blocks = 0u;
+            s_mic_log_peak   = 0;
+        }
+    }
+
     if (warn_aac_fb) {
         au_log("WARN mic1 AAC mode requested without registered AAC encoder hook -> falling back to 16kHz PCM uplink");
     }
@@ -4943,8 +4964,9 @@ int hicar_audio_mic1_start(hicar_audio_t *ctx, hicar_mic_format_t fmt,
     ctx->mic_aac_acc_len = 0u;
     ctx->mic_aac_fallback_warned = 0;
     au_mutex_unlock(&ctx->mx);
-    au_log("HiCar mic1 active (16kHz 1ch fmt=%s music_duck_q8=%d/256)",
-           (fmt == HICAR_MIC_FMT_AAC) ? "AAC" : "PCM", ctx->mic_duck_q8);
+    au_log("HiCar mic1 active (16kHz 1ch fmt=%s music_duck_q8=%d/256 voice_gain_q8=%d/256)",
+           (fmt == HICAR_MIC_FMT_AAC) ? "AAC" : "PCM", ctx->mic_duck_q8,
+           (ctx->mic_duck_q8 == 0) ? 0 : HICAR_AUDIO_GAIN_CALL_OV_Q8);
     return 0;
 }
 

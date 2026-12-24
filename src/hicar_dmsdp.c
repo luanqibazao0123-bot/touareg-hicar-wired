@@ -2508,9 +2508,23 @@ static void dmsdp_dispatch_one_record(hicar_dmsdp_t *ctx, uint32_t module, int32
         return;
     }
 
-    /* Unverified module=1 types (e.g., 17/500/502/519/523) are logged & ignored (zero fabrication) */
-    HICAR_LOGD(DMSDP_TAG, "Ignoring unverified '$' record module=%u type=%d (%zu B)",
-               (unsigned)module, (int)type, data_len);
+    /* Unverified module=1 types (e.g., 17/500/502/519/523): log compact sanitized JSON sample for future TBT/HUD mapping */
+    static uint32_t s_unver_json_logs = 0u;
+    if (data && data_len > 0u && data[0] == '{' && s_unver_json_logs < 12u) {
+        char sample[224];
+        size_t cp = (data_len < sizeof(sample) - 1u) ? data_len : (sizeof(sample) - 1u);
+        for (size_t i = 0u; i < cp; i++) {
+            unsigned char c = data[i];
+            sample[i] = (c >= 0x20u && c <= 0x7Eu) ? (char)c : '.';
+        }
+        sample[cp] = '\0';
+        s_unver_json_logs++;
+        HICAR_LOGI(DMSDP_TAG, "Unverified '$' JSON #%u module=%u type=%d (%zu B): %s",
+                   (unsigned)s_unver_json_logs, (unsigned)module, (int)type, data_len, sample);
+    } else {
+        HICAR_LOGD(DMSDP_TAG, "Ignoring unverified '$' record module=%u type=%d (%zu B)",
+                   (unsigned)module, (int)type, data_len);
+    }
 }
 
 /* P2: Parse ALL concatenated '$' records inside a single 0xAB decrypted frame (OpenHC Framing.kt:153-169) */

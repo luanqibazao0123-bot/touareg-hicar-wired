@@ -175,15 +175,16 @@ const char *hicar_err_str(int err);
  * ============================================================================ */
 
 /* P2878 15-inch screen optimal 16-aligned 60fps HiCar parameters:
- *   1664x736 @ dpi=260 -> logical width = 1664 / (260/160) = 1024vp (> 840vp)
- *   hits HarmonyOS NEXT "lg" widescreen card layout while matching [16,59] 1672x748 AR (<3%). */
+ *   1664x736 @ dpi=220 -> logical width = 1664 / (220/160) = 1210vp (> 840vp)
+ *   hits HarmonyOS "lg" widescreen card layout with crisper/denser icons than dpi=260,
+ *   while matching [16,59] 1672x748 AR (<3%). Override via /mnt/persist_new/vw_hicar/video.conf. */
 #define HICAR_DEFAULT_VIDEO_W       1664u
 #define HICAR_DEFAULT_VIDEO_H       736u
-#define HICAR_DEFAULT_DPI           260u
+#define HICAR_DEFAULT_DPI           220u
 #define HICAR_DEFAULT_FPS           60u
 
 /* Daemon release version */
-#define HICAR_DAEMON_VERSION        "2.0.10"
+#define HICAR_DAEMON_VERSION        "2.0.11"
 #define HICAR_VERSION               HICAR_DAEMON_VERSION
 #define HICAR_VERSION_STR           HICAR_DAEMON_VERSION
 

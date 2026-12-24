@@ -246,6 +246,7 @@ typedef struct hicar_app {
     bool                 video_streaming;
     bool                 uibc_ready;
     bool                 music_playing;
+    bool                 voice_active;
     bool                 yield_applied;
     bool                 power_off;
     int                  power_off_reason;
@@ -1571,6 +1572,7 @@ static void on_dmsdp_call_state(void *user, int call_state) {
 static void on_dmsdp_voice_state(void *user, int voice_state) {
     hicar_app_t *app = (hicar_app_t *)user;
     HICAR_LOGI(MAIN_TAG, "Phone voiceState=%d", voice_state);
+    app->voice_active = (voice_state != 0);
     if (app->audio) {
         hicar_audio_set_stream_state(app->audio, HICAR_AUDIO_STREAM_AI_ASSISTANT, voice_state != 0);
     }
@@ -2357,8 +2359,40 @@ int main(int argc, char **argv) {
     /* 3. Create protocol engines: Nearby (Ch6/Ch2/Ch3), Auth (USB/BT), DMSDP, HiSight, USB/NCM */
     int proto_rc = app_create_protocol_engines(app);
 
+    /* Optional video/DPI override config: /tmp/hicar_video.conf wins over /mnt/persist_new/vw_hicar/video.conf */
+    uint16_t cfg_vw  = HICAR_DEFAULT_VIDEO_W;
+    uint16_t cfg_vh  = HICAR_DEFAULT_VIDEO_H;
+    uint16_t cfg_dpi = HICAR_DEFAULT_DPI;
+    uint8_t  cfg_fps = HICAR_DEFAULT_FPS;
+    const char *vcfg_paths[2] = { "/tmp/hicar_video.conf", "/mnt/persist_new/vw_hicar/video.conf" };
+    for (int vi = 0; vi < 2; vi++) {
+        FILE *vfp = fopen(vcfg_paths[vi], "rb");
+        if (!vfp) continue;
+        char vline[128];
+        while (fgets(vline, sizeof(vline), vfp)) {
+            char *eq = strchr(vline, '=');
+            if (!eq || vline[0] == '#') continue;
+            *eq = '\0';
+            int val = atoi(eq + 1);
+            if (strcmp(vline, "dpi") == 0 && val >= 120 && val <= 360) cfg_dpi = (uint16_t)val;
+            else if (strcmp(vline, "video_w") == 0 && val >= 800 && val <= 2560 && (val % 16) == 0) cfg_vw = (uint16_t)val;
+            else if (strcmp(vline, "video_h") == 0 && val >= 480 && val <= 1200 && (val % 16) == 0) cfg_vh = (uint16_t)val;
+            else if (strcmp(vline, "fps") == 0 && val >= 15 && val <= 60) cfg_fps = (uint8_t)val;
+        }
+        fclose(vfp);
+        HICAR_LOGI(MAIN_TAG, "Loaded video override %s -> %ux%u@%ufps dpi=%u",
+                   vcfg_paths[vi], (unsigned)cfg_vw, (unsigned)cfg_vh, (unsigned)cfg_fps, (unsigned)cfg_dpi);
+        break;
+    }
+
     hicar_dmsdp_config_t dcfg;
     hicar_dmsdp_config_init_defaults(&dcfg);
+    dcfg.video_w  = cfg_vw;
+    dcfg.video_h  = cfg_vh;
+    dcfg.screen_w = cfg_vw;
+    dcfg.screen_h = cfg_vh;
+    dcfg.dpi      = cfg_dpi;
+    dcfg.fps      = cfg_fps;
     snprintf(dcfg.device_id_hex, sizeof(dcfg.device_id_hex), "%s", app->identity.device_id_hex);
     snprintf(dcfg.device_name, sizeof(dcfg.device_name), "%s", app->identity.short_name);
     snprintf(dcfg.bt_mac, sizeof(dcfg.bt_mac), "%s", app->identity.bt_mac_str);
@@ -2377,6 +2411,12 @@ int main(int argc, char **argv) {
 
     hicar_hisight_config_t hcfg;
     hicar_hisight_config_init_defaults(&hcfg);
+    hcfg.video_w     = cfg_vw;
+    hcfg.video_h     = cfg_vh;
+    hcfg.screen_w    = cfg_vw;
+    hcfg.screen_h    = cfg_vh;
+    hcfg.dpi         = cfg_dpi;
+    hcfg.fps         = cfg_fps;
     hcfg.nvdec       = app->nvdec;
     hcfg.cluster_shm = app->cluster;
     hcfg.on_state    = on_hisight_state;
@@ -2756,8 +2796,8 @@ int main(int argc, char **argv) {
                 (void)hicar_wifi_ap_owner_heartbeat(app->wifi_ap, active_owner);
             }
 
-            /* Post-camera / focus-loss L1 -> L2 silence recovery watchdog */
-            if (streaming && !yielding && !deep_sleep) {
+            /* Post-camera / focus-loss L1 -> L2 silence recovery watchdog (paused during voice assistant) */
+            if (streaming && !yielding && !deep_sleep && !app->voice_active) {
                 bool fg_ok = !hicar_nvdec_is_view_occluded(app->nvdec);
                 hicar_audio_wd_action_t wd = hicar_audio_silence_wd_tick(app->audio, now_ms,
                                                                          music, fg_ok);
