@@ -140,7 +140,17 @@ python tools/build_host_tests.py
 
 **一键无损卸载**：下载 [touareg_hicar_uninstall_usb_v2.0.9.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.9/touareg_hicar_uninstall_usb_v2.0.9.zip) 解压到 FAT32 盘根目录插车刷一次即可（若与 ICCOA CarLink 共存，会自动保留其配置不被误删）；或在刷机盘 `Mods/VW_HiCar/` 内新建空文件 `uninstall.txt` 再插车刷一次。
 
-**免 SSH 抓日志**：在空 FAT32 盘根目录新建 `hicar_logs`（全小写）文件夹插车，即可导出 `hicar_debug.log` 等运行日志。完整说明见 [`deploy/modkit_usb/README_USB_CN.txt`](deploy/modkit_usb/README_USB_CN.txt)。
+### 遇到问题先抓日志（免 SSH、不用重启车机）
+
+连不上、分辨率不对、拔线重连失败……**任何问题先抓一份日志再提 Issue**，没有日志很难定位。日志在车机内存里，重启车机 / 熄火再启动会清空，所以顺序是：**先复现问题 → 不熄火、不重启 → 插 U 盘导出**，导出的就是最近这段时间的运行日志。
+
+1. 准备一个普通 **FAT32** U 盘，里面**不要有** `Data/` 和 `Meta/` 文件夹（有会触发刷机；只有刷机盘就把它们改名为 `_Data` / `_Meta`）。
+2. 在 U 盘**根目录**新建空文件夹 `hicar_logs`（全小写，里面不用放任何文件，它是触发导出的标记）。也可以用工具一键生成：`python3 tools/make_hicar_log_usb.py <U盘路径>`。
+3. 先连接手机把问题复现出来，**不要熄火、不要重启车机**，把 U 盘插到前排另一个数据 USB 口（待机也能导，但导的是已有日志，必须先复现再导）。
+4. 等 **15 秒**拔下（插着期间每 30 秒自动刷新），`hicar_logs` 文件夹里会生成 `EXPORT_DONE.txt`、`hicar_debug.log`、`status_hicar.txt`、`system_snapshot.txt` 等文件。
+5. 把整个 `hicar_logs` 文件夹打包拖到 Issue 上传，不要改名、不要只截一段；并写清手机型号、系统版本、有线/无线（无线写蓝牙棒型号）和复现步骤。
+
+导出自动跳过原厂 backup 和配对私钥，安全放心；**不要**手动上传 `/mnt/persist_new/backup/` 或 `trust.json`（含长期私钥种子）。完整说明见 [`docs/log-export.md`](docs/log-export.md) 与 [`deploy/modkit_usb/README_USB_CN.txt`](deploy/modkit_usb/README_USB_CN.txt)。
 
 ### 方式二：车机端脚本（开发 / SSH 场景）
 
