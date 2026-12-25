@@ -1,1 +1,1 @@
-30f104b0b508a1c509873e95fe7e0783ba5b21c9f3d4395dfa3c62595429cd58  touareg_hicar_test_issue2_v2.0.12_usb.zip
+aa89d49d1d50b51f978570c7ba35a40f57f2710db1d469c1201a61fa25c05cf0  touareg_hicar_test_issue2_v2.0.12_usb.zip
