@@ -1452,6 +1452,8 @@ static bool hs_handle_rtsp_msg(hicar_hisight_t *ctx, const hs_rtsp_msg_t *msg) {
                 ctx->stats.uibc_touch_allowed = t_ok;
                 ctx->stats.uibc_key_allowed = k_ok;
                 hs_mutex_unlock(&ctx->mu);
+                HICAR_LOGI(HS_TAG, "UIBC cap negotiated: touch=%d key=%d text=%d",
+                           t_ok ? 1 : 0, k_ok ? 1 : 0, txt_ok ? 1 : 0);
             } else if (strstr(p, "source_device_type 7") != NULL) {
                 hs_mutex_lock(&ctx->mu);
                 ctx->uibc_ext_keys_allowed = true;

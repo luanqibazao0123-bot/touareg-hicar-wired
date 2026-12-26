@@ -184,7 +184,7 @@ const char *hicar_err_str(int err);
 #define HICAR_DEFAULT_FPS           60u
 
 /* Daemon release version */
-#define HICAR_DAEMON_VERSION        "2.0.11"
+#define HICAR_DAEMON_VERSION        "2.0.12-issue3"
 #define HICAR_VERSION               HICAR_DAEMON_VERSION
 #define HICAR_VERSION_STR           HICAR_DAEMON_VERSION
 
@@ -200,6 +200,7 @@ const char *hicar_err_str(int err);
 #define HICAR_FLAG_INTERCEPT        "/tmp/hicar_probe_intercept"
 #define HICAR_FLAG_REQUIRE_HB       "/tmp/hicar_require_hb"
 #define HICAR_FLAG_QUIET            "/tmp/hicar_probe_quiet"
+#define HICAR_FLAG_NO_STS_CODE17_REPAIR "/tmp/hicar_no_sts_code17_repair"
 #define HICAR_ICCOA_VIDEO_ACTIVE    "/tmp/iccoa_video_active"
 
 /* Isolated loopback IPC ports (ICCOA uses 50431 / 6035; shared VWTouaregPlus is 6030) */

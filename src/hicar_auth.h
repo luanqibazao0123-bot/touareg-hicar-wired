@@ -242,6 +242,15 @@ bool hicar_auth_is_active_reconnect(const hicar_auth_t *auth);
 /** Pre-set the 6-digit wireless pairing PIN (matching QR code / popup). Pass NULL/"" to clear. */
 int  hicar_auth_set_wireless_pin(hicar_auth_t *auth, const char *pin6);
 
+/**
+ * Enable/disable wired-only self-healing for Issue #3/#1 (inform_error code=17
+ * while waiting for STS M18). Enabled by default in wired mode; disable with
+ * /tmp/hicar_no_sts_code17_repair. Never affects wireless mode and is capped
+ * at 3 consecutive attempts per peer.
+ */
+void hicar_auth_set_sts_code17_repair(hicar_auth_t *auth, bool enable);
+bool hicar_auth_is_sts_code17_repair_enabled(const hicar_auth_t *auth);
+
 /** Associate peer Bluetooth MAC ("AA:BB:CC:DD:EE:FF") so trust.json persists it for auto-reconnect. */
 int  hicar_auth_set_peer_bt_mac(hicar_auth_t *auth, const char *peer_bt_mac);
 const char *hicar_auth_get_peer_bt_mac(const hicar_auth_t *auth);

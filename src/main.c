@@ -1337,6 +1337,7 @@ static int on_nearby_usb_open_biz_port(void *user, const hicar_nearby_sock_req_t
 
     if (req->business_id == HICAR_BIZ_HICAR_AUTH) {
         hicar_auth_reset_session(app->auth_usb);
+        hicar_auth_set_sts_code17_repair(app->auth_usb, !main_file_exists(HICAR_FLAG_NO_STS_CODE17_REPAIR));
         int rc = hicar_auth_listen(app->auth_usb, bip, HICAR_PF_PORT_AUTH_TCP, out_port);
         if (rc != HICAR_OK) {
             HICAR_LOGW(MAIN_TAG, "Biz 19 preferred port %u busy on %s; falling back to ephemeral port",

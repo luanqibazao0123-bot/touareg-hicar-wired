@@ -1,6 +1,6 @@
 #!/bin/sh
-# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) Huawei HiCar v2.0.10 Safe Installer
-# Supports fresh install, idempotent in-place v1.x/v2.0.x -> v2.0.10 upgrade (Wired USB NCM +
+# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) Huawei HiCar v2.0.12-issue3 Safe Installer
+# Supports fresh install, idempotent in-place v1.x/v2.0.x -> v2.0.12-issue3 upgrade (Wired USB NCM +
 # RTL8761B 0BDA:8771 Dual-Mode BT Hub + bcm0 5GHz Wireless + :6036/qr + BT HFP Wakeup),
 # and 100% zero-conflict coexistence alongside OEM CarPlay and Touareg ICCOA CarLink.
 #
@@ -36,7 +36,7 @@ TMP_ROOT="${HICAR20_TMP_ROOT:-/tmp}"
 SKIP_MOUNT="${HICAR20_SKIP_MOUNT:-0}"
 SKIP_RESTART="${HICAR20_SKIP_RESTART:-0}"
 SKIP_EXEC="${HICAR20_SKIP_EXEC:-0}"
-EXPECT_BIN_VER="2.0.10"
+EXPECT_BIN_VER="2.0.12-issue3"
 
 SI_JSON="$SYS_ROOT/etc/eso/production/smartphone_integrator.json"
 BP_FILE="$APP_ROOT/eso/hmi/lsd/config/bundles.properties"
@@ -230,7 +230,7 @@ atomic_copy() {
 }
 
 echo "================================================================"
-echo " Touareg CR7 (MH2p P2878) Huawei HiCar Safe Installer v2.0.10"
+echo " Touareg CR7 (MH2p P2878) Huawei HiCar Safe Installer v2.0.12-issue3"
 echo " Source dir   : $SRC"
 echo " Target app   : $APP_DIR"
 echo " Backup dir   : $V20_BAK_DIR"
@@ -943,7 +943,7 @@ fi
 #          iccoa_crop.conf, hicar_crop.conf, dash.conf, cl.conf, VWICCOABridge slot 111,
 #          themes_user/, cl_render, clusterd!)
 # ----------------------------------------------------------------
-echo "[STEP 6] Installing VWHicarBridge.jar v2.0.0, touareg_hicard v2.0.10 & scripts to $APP_ROOT..."
+echo "[STEP 6] Installing VWHicarBridge.jar v2.0.0, touareg_hicard v2.0.12-issue3 & scripts to $APP_ROOT..."
 mount_app_rw
 mkdir -p "$APP_DIR" "$JARS_DIR" || {
     mount_app_ro
@@ -1013,7 +1013,7 @@ CREATED_STOP_FLAG=0
 mount_app_ro
 echo "[MOUNT OK] sync completed and $APP_ROOT remounted read-only"
 
-# Post-write binary verification: confirm byte identity and target --version contains 2.0.10
+# Post-write binary verification: confirm byte identity and target --version contains 2.0.12-issue3
 if [ -n "$BIN_SRC" ]; then
     if command -v cmp >/dev/null 2>&1; then
         if ! cmp -s "$BIN_SRC" "$APP_DIR/$BIN_NAME"; then
@@ -1116,7 +1116,7 @@ for origf in "$BACKUP_DIR"/*.orig; do
 done
 
 echo "================================================================"
-echo " INSTALL_OK: Touareg Huawei HiCar v2.0.10 READY (OSGi slot $BID)"
+echo " INSTALL_OK: Touareg Huawei HiCar v2.0.12-issue3 READY (OSGi slot $BID)"
 echo " - Root Auto  : $MODKIT_STATUS"
 echo " - Dual Mode  : Wired USB NCM + RTL8761B (0x0bda:0x8771) BT Hub (:50441) + bcm0 SoftAP (PF 7200:7205 + 6036)"
 echo " - Bridge IPC : UDP 127.0.0.1:50432 (+BT_HFP_CONNECTED) | HTTP :6036 (/audio/* + /qr + /wireless)"

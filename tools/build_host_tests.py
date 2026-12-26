@@ -435,8 +435,8 @@ static void test_audio(void) {
     assert(HICAR_PF_PORT_CTRL_TCP == 7201u);
     assert(HICAR_PF_PORT_EXLAP_TCP == 25010u);
     assert(HICAR_PF_PORT_SPEAKER_UDP_1 == 7203u);
-    assert(strcmp(HICAR_DAEMON_VERSION, "2.0.10") == 0);
-    assert(strcmp(HICAR_VERSION, "2.0.10") == 0);
+    assert(strcmp(HICAR_DAEMON_VERSION, "2.0.12-issue3") == 0);
+    assert(strcmp(HICAR_VERSION, "2.0.12-issue3") == 0);
     assert(strcmp(HICAR_DEFAULT_WIRELESS_PIN, "123456") == 0);
     assert(strcmp(HICAR_FLAG_QUIET, "/tmp/hicar_probe_quiet") == 0);
 
@@ -984,8 +984,8 @@ def main():
             print(p.stdout, end="", flush=True)
             if p.stderr:
                 print(p.stderr, end="", file=sys.stderr, flush=True)
-            if p.returncode == 0 and "2.0.10" not in p.stdout:
-                print(f"\n[FAIL] {name} --version missing '2.0.10'", file=sys.stderr, flush=True)
+            if p.returncode == 0 and "2.0.12-issue3" not in p.stdout:
+                print(f"\n[FAIL] {name} --version missing '2.0.12-issue3'", file=sys.stderr, flush=True)
                 return 1
         else:
             print(f"[RUN SUITE] {name}", flush=True)
