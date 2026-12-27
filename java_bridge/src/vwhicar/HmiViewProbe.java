@@ -118,11 +118,25 @@ final class HmiViewProbe implements Runnable {
     static final int STD_FULL_H = 748;
     static final long BIGTILE_ANIM_DEBOUNCE_MS = 150L;
     static final int BIGTILE_JITTER_PX = 8;
+    static final long DM_FRONT_REASSERT_DELAY_MS = 80L;
 
     private final BundleContext ctx;
     private final File flagPowerOffOnClamp15;
     private final File flagNoCropFix;
+    private final File flagNoDmFront;
     private volatile boolean virtualHiCarActive = false;
+    private volatile boolean centeredCropPromoted = false;
+    private volatile boolean dmFrontActive = false;
+    private volatile boolean selfDmCall = false;
+    private volatile int lastDmSessionId = 0;
+    private int dmSessionSeq = 50000;
+    private long pendingDmFrontReassertMs = 0L;
+    private Object dmSvc = null;
+    private Method mDmShowDisplayables = null;
+    private Method mDmSetCropping = null;
+    private boolean dmBindFailedLogged = false;
+    private boolean dmSvcBoundLogged = false;
+    private boolean dmFrontUsedForSession = false;
     private final long delayMs;
     private final MirrorLinkHider mirrorLinkHider;
     private volatile EventCallback callback = null;
@@ -210,16 +224,50 @@ final class HmiViewProbe implements Runnable {
         String dir = (tmpDir != null) ? tmpDir : "/tmp";
         this.flagPowerOffOnClamp15 = new File(dir, "hicar_poweroff_on_clamp15");
         this.flagNoCropFix = new File(dir, "hicar_no_crop_fix");
+        this.flagNoDmFront = new File(dir, "hicar_no_dm_front");
         this.delayMs = delayMs;
         this.mirrorLinkHider = new MirrorLinkHider(ctx, tmpDir);
     }
 
     void setVirtualHiCarActive(boolean active) {
+        boolean wasActive = this.virtualHiCarActive;
         this.virtualHiCarActive = active;
+        if (wasActive && !active) {
+            if (dmFrontActive) {
+                invokeDmShowDisplayables(false, "session_end");
+            }
+            dmFrontActive = false;
+            centeredCropPromoted = false;
+            dmFrontUsedForSession = false;
+            pendingDmFrontReassertMs = 0L;
+        }
     }
 
     boolean isCropFixEnabled() {
         return !flagNoCropFix.exists();
+    }
+
+    boolean isDmFrontEnabled() {
+        return !flagNoDmFront.exists();
+    }
+
+    boolean isDmFrontActive() {
+        return dmFrontActive;
+    }
+
+    boolean isCenteredCropPromoted() {
+        return centeredCropPromoted;
+    }
+
+    boolean isOverlayBlockingFront() {
+        return fullOverlayOccluded || floatingOverlayActive || climatePushupActive
+            || backlightOffPaused || powerOff;
+    }
+
+    void setDmServiceForTest(Object svc, Method showMethod, Method cropMethod) {
+        this.dmSvc = svc;
+        this.mDmShowDisplayables = showMethod;
+        this.mDmSetCropping = cropMethod;
     }
 
     /**
@@ -227,14 +275,27 @@ final class HmiViewProbe implements Runnable {
      * Huawei HiCar session is active (never touches OEM CarPlay / ICCOA) and unless opted out
      * via /tmp/hicar_no_crop_fix:
      *   1) Shifted fullscreen (Issue #4): dst=(395,80,1525x720) -> (240,80,1672x748)
-     *   2) Centered scaled-down CarLife frame (Issue #1/#3): dst=(423,173,1276x570)
-     *      -> (240,80,1672x748), also expanding src=(0,0,<1672x<748) to (0,0,1672x748)
-     *      so edges (e.g. safety disclaimer text) are not clipped.
+     *      (Displayable 16 already has a fullscreen cutout on #4; Z-order stays [16,59].)
+     *   2) Centered scaled-down CarLife frame (Issue #1/#3 stock unpatched Cm_429C.jxe):
+     *      dst=(423,173,1276x570) -> (240,80,1672x748), also expanding src if clipped, AND
+     *      arms centeredCropPromoted so showDisplayables(0,[16,59]) promotes to [59,16]
+     *      (preventing stock Displayable 16's 1276x570 cutout from clipping all 4 sides).
+     *      If /tmp/hicar_no_dm_front exists, centered-small is intentionally left untouched
+     *      at (423,173,1276x570) so it never regresses into the r3 peephole crop!
      * Leaves normal fullscreen (e.g. Issue #2 dst=(240,84,1680x751)) untouched.
      */
     boolean maybeFixSetCropping59Args(Object[] callArgs) {
+        if (selfDmCall) return false;
         if (!virtualHiCarActive || callArgs == null || callArgs.length < 10) return false;
-        if (flagNoCropFix.exists()) return false;
+        if (flagNoCropFix.exists()) {
+            if (dmFrontActive) {
+                invokeDmShowDisplayables(false, "no_crop_fix");
+                dmFrontActive = false;
+                pendingDmFrontReassertMs = 0L;
+            }
+            centeredCropPromoted = false;
+            return false;
+        }
         int dispId = HmiReflect.toInt(callArgs[0], -1);
         int displayable = HmiReflect.toInt(callArgs[1], -1);
         if (dispId != 0 || displayable != 59) return false;
@@ -255,12 +316,45 @@ final class HmiViewProbe implements Runnable {
             && dstW >= 1180 && dstW <= 1360
             && dstH >= 520 && dstH <= 620);
 
+        if (centeredCarlifeBox && flagNoDmFront.exists()) {
+            centeredCropPromoted = false;
+            if (dmFrontActive) {
+                invokeDmShowDisplayables(false, "no_dm_front");
+                dmFrontActive = false;
+                pendingDmFrontReassertMs = 0L;
+            }
+            ProbeLog.log("[DM_HOOK] setCropping(0, 59) centered-small pass (hicar_no_dm_front) src=("
+                + srcX + "," + srcY + "," + srcW + "x" + srcH
+                + ") dst=(" + dstX + "," + dstY + "," + dstW + "x" + dstH + ") fixed=false");
+            return false;
+        }
+
         if (!shiftedFull && !centeredCarlifeBox) {
+            if (dstW >= 1400 && dstH >= 640) {
+                centeredCropPromoted = false;
+                if (dmFrontActive) {
+                    invokeDmShowDisplayables(false, "normal_full");
+                    dmFrontActive = false;
+                    pendingDmFrontReassertMs = 0L;
+                }
+            }
             if (dstW > 0 && dstH > 0) {
                 ProbeLog.log("[DM_HOOK] setCropping(0, 59) pass src=(" + srcX + "," + srcY + "," + srcW + "x" + srcH
                     + ") dst=(" + dstX + "," + dstY + "," + dstW + "x" + dstH + ") fixed=false");
             }
             return false;
+        }
+
+        if (centeredCarlifeBox) {
+            centeredCropPromoted = true;
+            dmFrontUsedForSession = true;
+        } else {
+            centeredCropPromoted = false;
+            if (dmFrontActive) {
+                invokeDmShowDisplayables(false, "shifted_full");
+                dmFrontActive = false;
+                pendingDmFrontReassertMs = 0L;
+            }
         }
 
         boolean srcFixed = false;
@@ -277,12 +371,240 @@ final class HmiViewProbe implements Runnable {
         callArgs[8] = new Integer(STD_FULL_W);
         callArgs[9] = new Integer(STD_FULL_H);
         ProbeLog.log("[DM_HOOK] setCropping(0, 59) corrected "
-            + (centeredCarlifeBox ? "centered-small" : "shifted-full")
+            + (centeredCarlifeBox ? "centered-small(arm [59,16])" : "shifted-full")
             + " src=(" + srcX + "," + srcY + "," + srcW + "x" + srcH
             + ") dst=(" + dstX + "," + dstY + "," + dstW + "x" + dstH
             + ") -> dst=(" + STD_FULL_X + "," + STD_FULL_Y + "," + STD_FULL_W + "x" + STD_FULL_H
             + ") src_fixed=" + srcFixed);
         return true;
+    }
+
+    /**
+     * Promotes showDisplayables(0, [16, 59], sid) -> [59, 16] ONLY when virtualHiCarActive
+     * and stock unpatched Cm_429C centered-small was expanded to (240,80,1672x748), and NO
+     * overlay / popup / climate pushup / parking / backlight-off / power-off is active.
+     * Never touches [16, 17] (RVC) or any array that is not the exact {16, 59} pair.
+     */
+    boolean maybePromoteShowDisplayablesArgs(Object[] callArgs, long nowMs) {
+        if (selfDmCall || callArgs == null || callArgs.length < 2) return false;
+        int dispId = HmiReflect.toInt(callArgs[0], -1);
+        if (dispId != 0 || !(callArgs[1] instanceof int[])) return false;
+        if (callArgs.length >= 3) {
+            int sid = HmiReflect.toInt(callArgs[2], -1);
+            if (sid > 0) {
+                lastDmSessionId = sid;
+            }
+        }
+        int[] arr = (int[]) callArgs[1];
+        boolean has59 = false;
+        for (int i = 0; i < arr.length; i++) {
+            if (arr[i] == 59) {
+                has59 = true;
+                break;
+            }
+        }
+        if (!has59) {
+            dmFrontActive = false;
+            pendingDmFrontReassertMs = 0L;
+            return false;
+        }
+        boolean isPair16And59 = (arr.length == 2
+            && ((arr[0] == 16 && arr[1] == 59) || (arr[0] == 59 && arr[1] == 16)));
+        if (!virtualHiCarActive || !centeredCropPromoted || !isPair16And59
+                || flagNoCropFix.exists() || flagNoDmFront.exists()) {
+            if (!isPair16And59 && dmFrontActive) {
+                dmFrontActive = false;
+                pendingDmFrontReassertMs = 0L;
+            }
+            return false;
+        }
+        if (isOverlayBlockingFront()) {
+            dmFrontActive = false;
+            pendingDmFrontReassertMs = 0L;
+            if (arr[0] == 59 && arr[1] == 16) {
+                callArgs[1] = new int[] { 16, 59 };
+            }
+            ProbeLog.log("[DM_HOOK] showDisplayables(0, [16,59]) kept behind HMI (overlay/power active)");
+            return false;
+        }
+        if (arr[0] == 16 && arr[1] == 59) {
+            callArgs[1] = new int[] { 59, 16 };
+            dmFrontActive = true;
+            pendingDmFrontReassertMs = nowMs + DM_FRONT_REASSERT_DELAY_MS;
+            ProbeLog.log("[DM_HOOK] showDisplayables(0, [16,59]) promoted -> [59,16] (unclipped fullscreen)");
+            return true;
+        }
+        if (arr[0] == 59 && arr[1] == 16) {
+            dmFrontActive = true;
+            pendingDmFrontReassertMs = nowMs + DM_FRONT_REASSERT_DELAY_MS;
+        }
+        return false;
+    }
+
+    private int nextDmSessionId() {
+        if (dmSessionSeq <= lastDmSessionId) {
+            dmSessionSeq = lastDmSessionId + 1;
+        }
+        return ++dmSessionSeq;
+    }
+
+    private void ensureDisplayMgmtServiceBound() {
+        if (dmSvc != null && mDmShowDisplayables != null) return;
+        try {
+            Object proxy = dsiProxyRef;
+            Class dmCls = clsDisplayMgmt;
+            if (proxy == null || dmCls == null) return;
+            Object svc = invokeGetService(proxy, dmCls);
+            if (svc == null) {
+                if (!dmBindFailedLogged) {
+                    dmBindFailedLogged = true;
+                    ProbeLog.log("[DM_HOOK] getService(DSIDisplayManagement) returned null (will retry)");
+                }
+                return;
+            }
+            Method ms = HmiReflect.findMethod(dmCls, "showDisplayables",
+                new Class[] { Integer.TYPE, int[].class, Integer.TYPE });
+            if (ms == null) {
+                ms = HmiReflect.findMethod(svc.getClass(), "showDisplayables",
+                    new Class[] { Integer.TYPE, int[].class, Integer.TYPE });
+            }
+            Method mc = HmiReflect.findMethod(dmCls, "setCropping",
+                new Class[] { Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
+                              Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE });
+            if (mc == null) {
+                mc = HmiReflect.findMethod(svc.getClass(), "setCropping",
+                    new Class[] { Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
+                                  Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE });
+            }
+            dmSvc = svc;
+            mDmShowDisplayables = ms;
+            mDmSetCropping = mc;
+            if (!dmSvcBoundLogged) {
+                dmSvcBoundLogged = true;
+                ProbeLog.log("[DM_HOOK] bound DSIDisplayManagement svc OK (show=" + (ms != null)
+                    + " crop=" + (mc != null) + ")");
+            }
+        } catch (Throwable t) {
+            if (!dmBindFailedLogged) {
+                dmBindFailedLogged = true;
+                ProbeLog.log("[DM_HOOK] bind DSIDisplayManagement svc err: " + HmiReflect.describeErr(t));
+            }
+        }
+    }
+
+    private static Object invokeGetService(Object dsiProxy, Class svcCls) {
+        Method[] ms = dsiProxy.getClass().getMethods();
+        for (int i = 0; i < ms.length; i++) {
+            if (!"getService".equals(ms[i].getName())) continue;
+            Class[] pt = ms[i].getParameterTypes();
+            if (pt.length == 2 && pt[1] == Class.class) {
+                try {
+                    Object r = ms[i].invoke(dsiProxy, new Object[] { null, svcCls });
+                    if (r != null) return r;
+                } catch (Throwable ignored) {}
+            }
+        }
+        for (int i = 0; i < ms.length; i++) {
+            if (!"getService".equals(ms[i].getName())) continue;
+            Class[] pt = ms[i].getParameterTypes();
+            if (pt.length == 3 && pt[1] == Class.class && pt[2] == Integer.TYPE) {
+                try {
+                    Object r = ms[i].invoke(dsiProxy, new Object[] { null, svcCls, new Integer(0) });
+                    if (r != null) return r;
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private boolean invokeDmShowDisplayables(boolean front, String reason) {
+        ensureDisplayMgmtServiceBound();
+        Object svc = dmSvc;
+        Method ms = mDmShowDisplayables;
+        if (svc == null || ms == null) {
+            ProbeLog.log("[DM_HOOK] skip showDisplayables(" + (front ? "[59,16]" : "[16,59]")
+                + ") reason=" + reason + " (dmSvc unbound)");
+            return false;
+        }
+        int[] order = front ? new int[] { 59, 16 } : new int[] { 16, 59 };
+        int sid = nextDmSessionId();
+        boolean prevSelf = selfDmCall;
+        selfDmCall = true;
+        try {
+            ms.invoke(svc, new Object[] { new Integer(0), order, new Integer(sid) });
+            ProbeLog.log("[DM_HOOK] applied showDisplayables(0, "
+                + (front ? "[59,16]" : "[16,59]") + ", sid=" + sid + ") reason=" + reason);
+            return true;
+        } catch (Throwable t) {
+            ProbeLog.log("[DM_HOOK] showDisplayables err (" + reason + "): " + HmiReflect.describeErr(t));
+            return false;
+        } finally {
+            selfDmCall = prevSelf;
+        }
+    }
+
+    private boolean invokeDmSetCroppingFull(String reason) {
+        ensureDisplayMgmtServiceBound();
+        Object svc = dmSvc;
+        Method mc = mDmSetCropping;
+        if (svc == null || mc == null) return false;
+        boolean prevSelf = selfDmCall;
+        selfDmCall = true;
+        try {
+            mc.invoke(svc, new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(STD_FULL_W), new Integer(STD_FULL_H),
+                new Integer(STD_FULL_X), new Integer(STD_FULL_Y), new Integer(STD_FULL_W), new Integer(STD_FULL_H)
+            });
+            ProbeLog.log("[DM_HOOK] reassert setCropping(0, 59, 0,0," + STD_FULL_W + "x" + STD_FULL_H
+                + " -> " + STD_FULL_X + "," + STD_FULL_Y + "," + STD_FULL_W + "x" + STD_FULL_H
+                + ") reason=" + reason);
+            return true;
+        } catch (Throwable t) {
+            ProbeLog.log("[DM_HOOK] setCropping reassert err (" + reason + "): " + HmiReflect.describeErr(t));
+            return false;
+        } finally {
+            selfDmCall = prevSelf;
+        }
+    }
+
+    synchronized void syncDmFrontState(long nowMs) {
+        if (!dmFrontUsedForSession && !dmFrontActive) return;
+
+        boolean wantFront = virtualHiCarActive
+            && display59Visible
+            && centeredCropPromoted
+            && !flagNoCropFix.exists()
+            && !flagNoDmFront.exists()
+            && !isOverlayBlockingFront();
+
+        if (dmFrontActive && !wantFront) {
+            pendingDmFrontReassertMs = 0L;
+            String reason = !virtualHiCarActive ? "inactive"
+                : (!display59Visible ? "hidden59"
+                : (flagNoCropFix.exists() ? "no_crop_fix"
+                : (flagNoDmFront.exists() ? "no_dm_front"
+                : (!centeredCropPromoted ? "not_centered" : "overlay_or_power"))));
+            invokeDmShowDisplayables(false, reason);
+            dmFrontActive = false;
+            return;
+        }
+
+        if (!dmFrontActive && wantFront) {
+            pendingDmFrontReassertMs = 0L;
+            if (invokeDmShowDisplayables(true, "restore_front")) {
+                invokeDmSetCroppingFull("restore_front");
+                dmFrontActive = true;
+            }
+            return;
+        }
+
+        if (dmFrontActive && wantFront && pendingDmFrontReassertMs > 0L
+                && nowMs >= pendingDmFrontReassertMs) {
+            pendingDmFrontReassertMs = 0L;
+            invokeDmShowDisplayables(true, "reassert_fullscreen");
+            invokeDmSetCroppingFull("reassert_fullscreen");
+        }
     }
 
     void setCallback(EventCallback cb) {
@@ -313,11 +635,21 @@ final class HmiViewProbe implements Runnable {
 
     private synchronized void unregisterHooks() {
         try {
+            if (dmFrontActive) {
+                invokeDmShowDisplayables(false, "unregister");
+                dmFrontActive = false;
+                pendingDmFrontReassertMs = 0L;
+            }
+        } catch (Throwable ignored) {}
+        try {
             if (dsiProxyRef != null && clsDisplayMgmt != null && dmInterceptorProxy != null) {
                 HmiReflect.unregisterDsiInterceptor(dsiProxyRef, false, clsDisplayMgmt, 0, dmInterceptorProxy);
             }
         } catch (Throwable ignored) {}
         dmInterceptorProxy = null;
+        dmSvc = null;
+        mDmShowDisplayables = null;
+        mDmSetCropping = null;
 
         try {
             if (esamService != null && esamListenerProxy != null) {
@@ -397,6 +729,7 @@ final class HmiViewProbe implements Runnable {
         pollViewChange();
         pollOverlayAndPopupState();
         pollPowerBackupState(nowMs);
+        syncDmFrontState(nowMs);
         mirrorLinkHider.poll(nowMs);
     }
 
@@ -568,6 +901,7 @@ final class HmiViewProbe implements Runnable {
             climatePushupReason = newPushupStr;
             ProbeLog.log("[OVERLAY] full=" + newFull + "(" + newFullStr + ") float=" + newFloat
                 + "(" + newFloatStr + ") pushup=" + newPushup + "(" + newPushupStr + ")");
+            syncDmFrontState(System.currentTimeMillis());
             EventCallback cb = callback;
             if (cb != null) {
                 try {
@@ -799,6 +1133,7 @@ final class HmiViewProbe implements Runnable {
         if (off == powerOff) return;
         powerOff = off;
         ProbeLog.log("[POWER] state -> " + label + " reason=" + reason + " raw=" + rawState);
+        syncDmFrontState(System.currentTimeMillis());
         EventCallback cb = callback;
         if (cb != null) {
             try {
@@ -812,6 +1147,7 @@ final class HmiViewProbe implements Runnable {
         if (off == backlightOffPaused) return;
         backlightOffPaused = off;
         ProbeLog.log("[POWER] temporary screen-off pause -> " + off + " (" + detail + ")");
+        syncDmFrontState(System.currentTimeMillis());
         EventCallback cb = callback;
         if (cb != null) {
             try {
@@ -1321,6 +1657,7 @@ final class HmiViewProbe implements Runnable {
                 dsiProxyRef = dsiProxy;
                 clsDisplayMgmt = dmCls;
                 dmInterceptorProxy = proxy;
+                ensureDisplayMgmtServiceBound();
                 ProbeLog.log("[DM_HOOK] Read-only DSIDisplayManagement observer registered OK (typeIdx=" + dmTypeIdx + ")");
             }
         } catch (Throwable t) {
@@ -1329,7 +1666,7 @@ final class HmiViewProbe implements Runnable {
     }
 
     private void onDisplayManagementCall(ClassLoader hmiCl, int methodId, Object[] callArgs) {
-        if (callArgs == null) return;
+        if (selfDmCall || callArgs == null) return;
         String resolved = null;
         if (methodId >= 0 && methodId == dmMidSwitchPower) {
             resolved = "switchDisplayPower";
@@ -1378,6 +1715,7 @@ final class HmiViewProbe implements Runnable {
         } else if ("showDisplayables".equals(resolved) && callArgs.length >= 2) {
             int dispId = HmiReflect.toInt(callArgs[0], -1);
             if (dispId == 0 && callArgs[1] instanceof int[]) {
+                maybePromoteShowDisplayablesArgs(callArgs, System.currentTimeMillis());
                 handleShowDisplayables((int[]) callArgs[1]);
             }
         }

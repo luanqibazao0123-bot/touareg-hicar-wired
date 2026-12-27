@@ -3534,6 +3534,132 @@ public final class HicarBridgeTest {
             flagNoCrop.delete();
             check(hmiProbe.isCropFixEnabled(), "removing hicar_no_crop_fix re-enables normalization");
 
+            // 4. [59, 16] front-order promotion for stock unpatched Cm_429C (r4 fix for r3 peephole clip)
+            final int[] dmCalls = new int[2]; // [0]=show, [1]=crop
+            final int[] lastShowOrder = new int[2];
+            final int[] lastCropDst = new int[4];
+            final class FakeDmSvc {
+                public void showDisplayables(int d, int[] ids, int sid) {
+                    dmCalls[0]++;
+                    if (ids != null && ids.length >= 2) {
+                        lastShowOrder[0] = ids[0];
+                        lastShowOrder[1] = ids[1];
+                    } else if (ids != null && ids.length == 1) {
+                        lastShowOrder[0] = ids[0];
+                        lastShowOrder[1] = -1;
+                    }
+                }
+                public void setCropping(int d, int cid, int sx, int sy, int sw, int sh,
+                                        int dx, int dy, int dw, int dh) {
+                    dmCalls[1]++;
+                    lastCropDst[0] = dx;
+                    lastCropDst[1] = dy;
+                    lastCropDst[2] = dw;
+                    lastCropDst[3] = dh;
+                }
+            }
+            FakeDmSvc fakeDm = new FakeDmSvc();
+            Method mFakeShow = FakeDmSvc.class.getMethod("showDisplayables",
+                new Class[] { Integer.TYPE, int[].class, Integer.TYPE });
+            Method mFakeCrop = FakeDmSvc.class.getMethod("setCropping",
+                new Class[] { Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
+                              Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE });
+            hmiProbe.setDmServiceForTest(fakeDm, mFakeShow, mFakeCrop);
+
+            // 4a. Centered small arms [59,16], then showDisplayables([16,59]) promotes cleanly
+            hmiProbe.setVirtualHiCarActive(true);
+            Object[] r4Centered = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(423), new Integer(173), new Integer(1276), new Integer(570)
+            };
+            check(hmiProbe.maybeFixSetCropping59Args(r4Centered) && hmiProbe.isCenteredCropPromoted(),
+                "r4 centered-small MUST arm centeredCropPromoted");
+            int[] origShow = new int[] { 16, 59 };
+            Object[] showArgs = new Object[] { new Integer(0), origShow, new Integer(7) };
+            check(hmiProbe.maybePromoteShowDisplayablesArgs(showArgs, t0 + 1000L),
+                "r4 MUST promote [16,59] -> [59,16] for stock unpatched Cm_429C");
+            int[] promoted = (int[]) showArgs[1];
+            check(promoted[0] == 59 && promoted[1] == 16 && origShow[0] == 16 && origShow[1] == 59,
+                "promoted array is [59,16] without mutating caller's original array");
+            check(hmiProbe.isDmFrontActive(), "dmFrontActive MUST be true after promotion");
+            hmiProbe.handleShowDisplayables(promoted);
+
+            // 4b. Post-show reassert locks [59,16] + (240,80,1672x748) after 80ms
+            hmiProbe.syncDmFrontState(t0 + 1050L);
+            check(dmCalls[0] == 0 && dmCalls[1] == 0, "reassert waits 80ms before invoking dmSvc");
+            hmiProbe.syncDmFrontState(t0 + 1100L);
+            check(dmCalls[0] == 1 && lastShowOrder[0] == 59 && lastShowOrder[1] == 16
+                && dmCalls[1] == 1 && lastCropDst[0] == 240 && lastCropDst[1] == 80
+                && lastCropDst[2] == 1672 && lastCropDst[3] == 748,
+                "reassert invokes showDisplayables([59,16]) + setCropping(240,80,1672x748)");
+
+            // 4c. Popup / power-off yields [16,59] immediately, then restores [59,16] when cleared
+            hmiProbe.updateBacklightOff(true, "test_bl_off");
+            check(!hmiProbe.isDmFrontActive() && lastShowOrder[0] == 16 && lastShowOrder[1] == 59,
+                "overlay/backlight-off immediately yields back to [16,59]");
+            Object[] blockedShowArgs = new Object[] { new Integer(0), new int[] { 16, 59 }, new Integer(8) };
+            check(!hmiProbe.maybePromoteShowDisplayablesArgs(blockedShowArgs, t0 + 1200L),
+                "incoming [16,59] MUST stay behind HMI while overlay/backlight-off is active");
+            hmiProbe.updateBacklightOff(false, "test_bl_on");
+            check(hmiProbe.isDmFrontActive() && lastShowOrder[0] == 59 && lastShowOrder[1] == 16,
+                "clearing overlay/backlight-off restores [59,16] unclipped fullscreen");
+
+            // 4d. RVC [16,17] MUST NEVER be reordered
+            Object[] rvcArgs = new Object[] { new Integer(0), new int[] { 16, 17 }, new Integer(9) };
+            check(!hmiProbe.maybePromoteShowDisplayablesArgs(rvcArgs, t0 + 1300L),
+                "RVC [16,17] MUST never be reordered");
+            check(!hmiProbe.isDmFrontActive(), "RVC [16,17] clears dmFrontActive");
+
+            // 4e. Issue #4 shifted fullscreen MUST keep [16,59] (no Z-order flip)
+            Object[] r4Shifted = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(395), new Integer(80), new Integer(1525), new Integer(720)
+            };
+            check(hmiProbe.maybeFixSetCropping59Args(r4Shifted) && !hmiProbe.isCenteredCropPromoted(),
+                "Issue #4 shifted-full MUST fix dst without arming [59,16]");
+            Object[] showShiftArgs = new Object[] { new Integer(0), new int[] { 16, 59 }, new Integer(10) };
+            check(!hmiProbe.maybePromoteShowDisplayablesArgs(showShiftArgs, t0 + 1400L),
+                "Issue #4 shifted-full keeps OEM [16,59] Z-order");
+
+            // 4f. Issue #2 normal fullscreen MUST keep [16,59] untouched
+            Object[] r4Normal = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(240), new Integer(84), new Integer(1680), new Integer(751)
+            };
+            check(!hmiProbe.maybeFixSetCropping59Args(r4Normal) && !hmiProbe.isCenteredCropPromoted(),
+                "Issue #2 normal fullscreen leaves args and Z-order untouched");
+
+            // 4g. Escape hatch (/tmp/hicar_no_dm_front) falls back to UNCLIPPED centered-small (423,173,1276x570)
+            File flagNoFront = new File(td, "hicar_no_dm_front");
+            writeText(flagNoFront, "1\n");
+            Object[] noFrontCentered = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(423), new Integer(173), new Integer(1276), new Integer(570)
+            };
+            check(!hmiProbe.isDmFrontEnabled() && !hmiProbe.maybeFixSetCropping59Args(noFrontCentered)
+                && ((Integer) noFrontCentered[6]).intValue() == 423
+                && ((Integer) noFrontCentered[8]).intValue() == 1276,
+                "hicar_no_dm_front MUST keep centered-small unclipped at (423,173,1276x570)");
+            flagNoFront.delete();
+
+            // 4h. Session end restores [16,59] cleanly
+            Object[] r4EndCentered = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(423), new Integer(173), new Integer(1276), new Integer(570)
+            };
+            check(hmiProbe.maybeFixSetCropping59Args(r4EndCentered), "re-arm centered-small");
+            Object[] showEndArgs = new Object[] { new Integer(0), new int[] { 16, 59 }, new Integer(11) };
+            check(hmiProbe.maybePromoteShowDisplayablesArgs(showEndArgs, t0 + 1500L), "re-promote [59,16]");
+            hmiProbe.setVirtualHiCarActive(false);
+            check(!hmiProbe.isDmFrontActive() && !hmiProbe.isCenteredCropPromoted()
+                && lastShowOrder[0] == 16 && lastShowOrder[1] == 59,
+                "setVirtualHiCarActive(false) MUST restore [16,59]");
+
             hmiProbe.stop();
             udp.close();
         } finally {
