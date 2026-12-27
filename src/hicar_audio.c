@@ -1986,8 +1986,12 @@ static void au_eval_call_route_locked(hicar_audio_t *ctx, uint64_t now_m) {
     }
 }
 
-/* Session-scoped Tier 1 BT HFP temporary yield on HiCar foreground entry (mirrors OEM CarPlay;
- * NEVER deletes BT pairing and NEVER touches DSI entertainment focus). */
+/* Session-scoped Tier 1 BT HFP temporary yield:
+ * Issue #2 r5: DISABLED BY DEFAULT for wired HiCar! r4 real-car logs proved
+ * VWHicarBridge kicked the user's native car BT HFP off the phone immediately
+ * after pairing (late-arrival BT HFP -> DSIBluetooth.disconnectService mask=0x2),
+ * breaking all cellular hands-free calls. Keep OEM BT HFP alive unless the user
+ * explicitly opts in via /tmp/hicar_force_session_hfp_yield. */
 static void do_session_hfp_yield_sync(hicar_audio_t *ctx) {
     au_mutex_lock(&ctx->mx);
     ctx->session_hfp_yield_req = 0;
@@ -1997,6 +2001,10 @@ static void do_session_hfp_yield_sync(hicar_audio_t *ctx) {
     if (already) return;
     if (au_flag_exists(HICAR_AUDIO_NO_SESS_HFP_PATH)) {
         au_log("Session BT HFP yield skipped (disabled by %s)", HICAR_AUDIO_NO_SESS_HFP_PATH);
+        return;
+    }
+    if (!au_flag_exists("/tmp/hicar_force_session_hfp_yield")) {
+        au_log("Session BT HFP yield skipped (keeping OEM BT HFP alive for calls; touch /tmp/hicar_force_session_hfp_yield to opt in)");
         return;
     }
 
@@ -2052,8 +2060,23 @@ static void do_tel_focus_probe_sync(hicar_audio_t *ctx) {
 
     int port = HICAR_AUDIO_FOCUS_PORT_PRIMARY;
 
-    /* ---- DEFAULT MODE A PATH (!use_tel6): yield HFP directly into live-verified MPL8/167 ---- */
+    /* ---- DEFAULT MODE A PATH (!use_tel6): keep OEM BT HFP alive for calls unless opted in ---- */
     if (!use_tel6) {
+        if (!au_flag_exists("/tmp/hicar_force_call_hfp_yield")) {
+            int emit_info = 0;
+            au_mutex_lock(&ctx->mx);
+            ctx->call_route_mode = HICAR_CALL_ROUTE_HFP_YIELD;
+            if (!ctx->tel_conflict_warned) {
+                ctx->tel_conflict_warned = 1;
+                emit_info = 1;
+            }
+            au_mutex_unlock(&ctx->mx);
+            if (emit_info) {
+                au_log("DSI native BT HFP kept alive for call (active=%d); HiCar ALSA paused until call ends (touch /tmp/hicar_force_call_hfp_yield to force USB yield)",
+                       veh_conn_snap);
+            }
+            return;
+        }
         char yresp[320];
         au_mutex_lock(&ctx->mx);
         ctx->tel_hfp_yield_tried = 1;

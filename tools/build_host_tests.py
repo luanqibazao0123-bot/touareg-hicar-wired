@@ -460,14 +460,14 @@ static void test_audio(void) {
     assert(ast.focus_held == 1 && ast.focus_port == 6036 && ast.active_conn == 167);
     assert(env.port_6036_calls == 1 && env.port_6030_calls == 0);
 
-    /* Late-arrival BT HFP armed -> restore on exit (strictly :6036, zero :6030 calls) */
+    /* Issue #2 r5: By default, OEM BT HFP MUST stay alive (neither session nor call yield fires). */
     hicar_audio_session_hfp_yield(au);
     hicar_audio_drive_session_hfp_yield_sync(au);
     hicar_audio_get_stats(au, &ast);
-    assert(ast.session_hfp_armed == 1 && env.port_6030_calls == 0);
+    assert(ast.session_hfp_armed == 0 && env.hfp_restore_calls == 0 && env.port_6030_calls == 0);
     hicar_audio_session_hfp_restore(au);
     hicar_audio_drive_hfp_restore_sync(au);
-    assert(env.hfp_restore_calls == 1 && env.port_6030_calls == 0);
+    assert(env.hfp_restore_calls == 0 && env.port_6030_calls == 0);
 
     /* Stuck conn=112 with ms_ent=0 for 15s -> strictly :6036/audio/force_release?conn=112 */
     env.ms_ent_src = 0;
@@ -480,14 +480,15 @@ static void test_audio(void) {
     hicar_audio_drive_self_heal_sync(au); /* triggers stuck_ann_heal */
     assert(env.force_rel_calls == 1 && env.port_6030_calls == 0);
 
-    /* Mode-A call HFP yield -> strictly :6036/audio/hfp_yield?mode=call */
+    /* Issue #2 r5: Mode-A default keeps OEM BT HFP alive during call (no /audio/hfp_yield?mode=call). */
     hicar_audio_set_call_session_active(au, true);
     hicar_audio_on_vehicle_audio_state(au, 104, 167);
     hicar_audio_drive_tel_probe_sync(au);
-    assert(env.hfp_yield_call_calls == 1 && env.port_6030_calls == 0);
+    assert(env.hfp_yield_call_calls == 0 && env.port_6030_calls == 0);
     hicar_audio_on_call_ended(au);
+    hicar_audio_on_vehicle_audio_state(au, 167, 167); /* OEM BT HFP clears back to ent=167 on hangup */
     hicar_audio_drive_hfp_restore_sync(au);
-    assert(env.hfp_restore_calls == 2 && env.port_6030_calls == 0);
+    assert(env.hfp_restore_calls == 0 && env.port_6030_calls == 0);
 
     /* Release focus -> releases on :6036 */
     hicar_audio_focus_end(au);

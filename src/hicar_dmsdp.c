@@ -2541,10 +2541,13 @@ static void dmsdp_dispatch_one_record(hicar_dmsdp_t *ctx, uint32_t module, int32
         return;
     }
 
-    /* Module 1 type 523: Huawei HiCar virtualModem capability query/control (Issue #2 r4).
-     * Official spec: phone sends {"service":"virtualModem","subService":"capability","command":0};
-     * head unit replies with command=1 and errorCode=100000 (supported) or 100003 (unsupported).
-     * Escape hatch: /tmp/hicar_disable_virtual_modem replies 100003 with data.showCallUI=0. */
+    /* Module 1 type 523: Huawei HiCar virtualModem capability query/control (Issue #2 r5).
+     * Official spec: phone sends {"service":"virtualModem","subService":"capability","command":0}.
+     * r4 real-car proof (Mate 70 Pro+ / HiCar 14.2.0.400): replying 100000 still yielded
+     * call_rx=0 / no mic1 / speaker1 TEARDOWN during calls, and kicking native BT HFP blocked
+     * factory hands-free calls. Per Huawei HiCar spec, default to errorCode=100003 + showCallUI=0
+     * so carrier calls route cleanly via OEM car Bluetooth HFP (speakers + factory HW AEC mic).
+     * Opt-in escape hatch for future virtualModem experiments: /tmp/hicar_enable_virtual_modem. */
     if (module == HICAR_DMSDP_MOD_APP && type == 523 && data && data_len > 0u && data[0] == '{') {
         cJSON *j = cJSON_ParseWithLength((const char *)data, data_len);
         if (j) {
@@ -2555,16 +2558,16 @@ static void dmsdp_dispatch_one_record(hicar_dmsdp_t *ctx, uint32_t module, int32
                 strcmp(svc->valuestring, "virtualModem") == 0) {
                 if (cJSON_IsString(sub) && sub->valuestring &&
                     strcmp(sub->valuestring, "capability") == 0 && cmd == 0) {
-                    FILE *ff = fopen("/tmp/hicar_disable_virtual_modem", "rb");
-                    bool vm_disabled = (ff != NULL);
-                    if (ff) fclose(ff);
-                    const char *resp = vm_disabled
-                        ? "{\"service\":\"virtualModem\",\"subService\":\"capability\",\"command\":1,\"errorCode\":100003,\"data\":{\"showCallUI\":0}}"
-                        : "{\"service\":\"virtualModem\",\"subService\":\"capability\",\"command\":1,\"errorCode\":100000}";
+                    FILE *fe = fopen("/tmp/hicar_enable_virtual_modem", "rb");
+                    bool vm_enabled = (fe != NULL);
+                    if (fe) fclose(fe);
+                    const char *resp = vm_enabled
+                        ? "{\"service\":\"virtualModem\",\"subService\":\"capability\",\"command\":1,\"errorCode\":100000}"
+                        : "{\"service\":\"virtualModem\",\"subService\":\"capability\",\"command\":1,\"errorCode\":100003,\"data\":{\"showCallUI\":0}}";
                     int rc = dmsdp_ctrl_send_record(ctx, HICAR_DMSDP_MOD_APP, 523,
                                                     (const uint8_t *)resp, strlen(resp));
                     HICAR_LOGI(DMSDP_TAG, "Replied virtualModem capability (523) -> %s (rc=%d)",
-                               vm_disabled ? "disabled(100003,showCallUI=0)" : "supported(100000)", rc);
+                               vm_enabled ? "supported(100000)" : "bt_hfp(100003,showCallUI=0)", rc);
                     cJSON_Delete(j);
                     return;
                 }
@@ -3857,7 +3860,12 @@ int hicar_dmsdp_send_audio_focus(hicar_dmsdp_t *ctx, int focus_type) {
 void hicar_dmsdp_apply_call_state_to_audio(hicar_audio_t *audio, int call_state) {
     if (!audio) return;
     if (call_state == 0) {
+        /* Issue #2 r5: Huawei Mate 70 may send audioFocus type=2 usage=2 on hangup
+         * instead of focusType=5; clear MODEM_CALL & IP_CALL here so music never
+         * stays stuck at 64/256 (-12 dB) after the first phone call! */
         hicar_audio_set_stream_state(audio, HICAR_AUDIO_STREAM_RING, false);
+        hicar_audio_set_stream_state(audio, HICAR_AUDIO_STREAM_MODEM_CALL, false);
+        hicar_audio_set_stream_state(audio, HICAR_AUDIO_STREAM_IP_CALL, false);
         hicar_audio_set_call_session_active(audio, false);
         hicar_audio_on_call_ended(audio);
     } else if (call_state == 1) {

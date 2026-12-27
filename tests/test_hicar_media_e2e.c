@@ -2406,7 +2406,7 @@ static void test_suite5_v12_regressions(void) {
         for (int w = 0; w < 50 && (cbs.nav_cnt < 1 || cbs.voice_last != 1); w++) hicar_sleep_ms(10u);
         CHECK(cbs.nav_cnt == 1 && cbs.voice_last == 1);
 
-        /* Issue #2 r4 test: module=1 type=523 virtualModem capability query MUST reply errorCode=100000 */
+        /* Issue #2 r5 test: module=1 type=523 virtualModem capability query MUST default to errorCode=100003 + showCallUI=0 */
         const char *j523 = "{\"service\":\"virtualModem\",\"subService\":\"capability\",\"command\":0}";
         uint8_t vm_rec[192], vm_rx[512];
         int nvm = hicar_dmsdp_encode_record(1u, 523, (const uint8_t *)j523, strlen(j523), vm_rec, sizeof(vm_rec));
@@ -2426,7 +2426,8 @@ static void test_suite5_v12_regressions(void) {
         vm_json[vm_dlen] = '\0';
         CHECK(strstr(vm_json, "\"service\":\"virtualModem\"") != NULL);
         CHECK(strstr(vm_json, "\"command\":1") != NULL);
-        CHECK(strstr(vm_json, "\"errorCode\":100000") != NULL);
+        CHECK(strstr(vm_json, "\"errorCode\":100003") != NULL);
+        CHECK(strstr(vm_json, "\"showCallUI\":0") != NULL);
 
         /* P1-3 test: Binary junk frame must NOT trigger spurious 200 OK */
         const uint8_t junk_bin[20] = { 'X', 'Y', 0x00, 0xFF, 0xFE, 0x01, 0x02, 0x03, 1,2,3,4,5,6,7,8,9,10,11,12 };
@@ -2961,7 +2962,25 @@ static void test_suite6_issue2_xiaoyi_volume(void) {
         hicar_audio_destroy(au);
     }
 
-    printf("[PASS] Suite 6: Issue #2 r4 XiaoYi post-mic reply (256/256), solo music (204/256), prompt duck & call fallback\n");
+    /* 6j. Issue #2 r5: callState=0 MUST clear stuck MODEM_CALL (0x4) & IP_CALL (0x2) hints
+     *     even if the phone never sent audioFocus focusType=5, so music recovers to FULL 256/256! */
+    {
+        hicar_audio_config_t cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.start_worker = 0;
+        hicar_audio_t *au = hicar_audio_create(&cfg);
+        CHECK(au != NULL);
+        hicar_audio_set_stream_state(au, HICAR_AUDIO_STREAM_MODEM_CALL, true);
+        hicar_audio_set_stream_state(au, HICAR_AUDIO_STREAM_IP_CALL, true);
+        hicar_dmsdp_apply_call_state_to_audio(au, 2);
+        hicar_dmsdp_apply_call_state_to_audio(au, 0);
+        CHECK(hicar_audio_push_media_pcm(au, HICAR_AUDIO_STREAM_CAST_MUSIC, 48000, 2, music_in, 512) == 512);
+        CHECK(hicar_audio_mixer_pull(au, out, 512) == 512);
+        CHECK(out[100] == 10000 && out[101] == 10000);
+        hicar_audio_destroy(au);
+    }
+
+    printf("[PASS] Suite 6: Issue #2 r5 XiaoYi reply (256/256), stuck MODEM_CALL clear on callState=0, solo music & call fallback\n");
 }
 
 int main(void) {
