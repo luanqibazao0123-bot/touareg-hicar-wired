@@ -2406,6 +2406,28 @@ static void test_suite5_v12_regressions(void) {
         for (int w = 0; w < 50 && (cbs.nav_cnt < 1 || cbs.voice_last != 1); w++) hicar_sleep_ms(10u);
         CHECK(cbs.nav_cnt == 1 && cbs.voice_last == 1);
 
+        /* Issue #2 r4 test: module=1 type=523 virtualModem capability query MUST reply errorCode=100000 */
+        const char *j523 = "{\"service\":\"virtualModem\",\"subService\":\"capability\",\"command\":0}";
+        uint8_t vm_rec[192], vm_rx[512];
+        int nvm = hicar_dmsdp_encode_record(1u, 523, (const uint8_t *)j523, strlen(j523), vm_rec, sizeof(vm_rec));
+        CHECK(nvm > 0);
+        phone_dmsdp_send(cfd, true, k_key, vm_rec, (size_t)nvm);
+        int vm_rlen = phone_dmsdp_recv(cfd, true, k_key, vm_rx, sizeof(vm_rx));
+        CHECK(vm_rlen > 11);
+        uint32_t vm_mod = 0u;
+        int32_t vm_type = 0;
+        const uint8_t *vm_data = NULL;
+        size_t vm_dlen = 0u;
+        CHECK(hicar_dmsdp_decode_record(vm_rx, (size_t)vm_rlen, &vm_mod, &vm_type, &vm_data, &vm_dlen) == HICAR_OK);
+        CHECK(vm_mod == 1u && vm_type == 523 && vm_data != NULL && vm_dlen > 0u);
+        char vm_json[256];
+        CHECK(vm_dlen < sizeof(vm_json));
+        memcpy(vm_json, vm_data, vm_dlen);
+        vm_json[vm_dlen] = '\0';
+        CHECK(strstr(vm_json, "\"service\":\"virtualModem\"") != NULL);
+        CHECK(strstr(vm_json, "\"command\":1") != NULL);
+        CHECK(strstr(vm_json, "\"errorCode\":100000") != NULL);
+
         /* P1-3 test: Binary junk frame must NOT trigger spurious 200 OK */
         const uint8_t junk_bin[20] = { 'X', 'Y', 0x00, 0xFF, 0xFE, 0x01, 0x02, 0x03, 1,2,3,4,5,6,7,8,9,10,11,12 };
         phone_dmsdp_send(cfd, true, k_key, junk_bin, sizeof(junk_bin));
@@ -2877,7 +2899,69 @@ static void test_suite6_issue2_xiaoyi_volume(void) {
         hicar_audio_destroy(au);
     }
 
-    printf("[PASS] Suite 6: Issue #2 v2 XiaoYi volume (solo music 204/256, prompt 256/256 + bg duck 16/256, hold decay, call_duplex & hard-mute)\n");
+    /* 6f. Issue #2 r4: After mic1 stops while voiceState=1 (AI_ASSISTANT) is still active
+     *     (even with a long-lived Nav focus TTS hint while prompt_bus is empty),
+     *     music_bus MUST stay at FULL 256/256 (10000), NOT ducked to 64/256 (2500)! */
+    {
+        hicar_audio_config_t cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.start_worker = 0;
+        hicar_audio_t *au = hicar_audio_create(&cfg);
+        CHECK(au != NULL);
+        hicar_audio_set_stream_state(au, HICAR_AUDIO_STREAM_AI_ASSISTANT, true);
+        CHECK(hicar_audio_push_media_pcm(au, HICAR_AUDIO_STREAM_CAST_MUSIC, 48000, 2, music_in, 512) == 512);
+        CHECK(hicar_audio_mixer_pull(au, out, 512) == 512);
+        CHECK(out[100] == 10000 && out[101] == 10000);
+
+        hicar_audio_set_stream_state(au, HICAR_AUDIO_STREAM_TTS, true);
+        CHECK(hicar_audio_push_media_pcm(au, HICAR_AUDIO_STREAM_CAST_MUSIC, 48000, 2, music_in, 512) == 512);
+        CHECK(hicar_audio_mixer_pull(au, out, 512) == 512);
+        CHECK(out[100] == 10000 && out[101] == 10000);
+
+        /* 6g. Real prompt_bus audio arriving while AI_ASSISTANT is set still ducks music_bus to 64/256 */
+        CHECK(hicar_audio_push_media_pcm(au, HICAR_AUDIO_STREAM_CAST_MUSIC, 48000, 2, music_in, 512) == 512);
+        CHECK(hicar_audio_push_media_pcm(au, HICAR_AUDIO_STREAM_TTS, 48000, 2, prompt_in, 512) == 512);
+        CHECK(hicar_audio_mixer_pull(au, out, 512) == 512);
+        int expected_duck_mix = ((10000 * HICAR_AUDIO_GAIN_DUCK_Q8) >> 8)
+                              + ((10000 * HICAR_AUDIO_GAIN_FULL_Q8) >> 8);
+        CHECK(out[100] == expected_duck_mix && out[101] == expected_duck_mix);
+
+        /* 6h. Normal Nav TTS hint (without AI_ASSISTANT) still ducks music_bus to 64/256 */
+        hicar_audio_set_stream_state(au, HICAR_AUDIO_STREAM_AI_ASSISTANT, false);
+        for (int blk = 0; blk < 10; blk++) {
+            CHECK(hicar_audio_push_media_pcm(au, HICAR_AUDIO_STREAM_CAST_MUSIC, 48000, 2, music_in, 512) == 512);
+            CHECK(hicar_audio_mixer_pull(au, out, 512) == 512);
+        }
+        int expected_duck = (10000 * HICAR_AUDIO_GAIN_DUCK_Q8) >> 8;
+        CHECK(out[100] == expected_duck && out[101] == expected_duck);
+        hicar_audio_destroy(au);
+    }
+
+    /* 6i. Issue #2 r4: In call_duplex with mic1 active and NO voice_bus/overlay PCM yet,
+     *     keep music_bus audible at 204/256 (safety net); once voice_bus arrives, mute music_bus to 0. */
+    {
+        hicar_audio_config_t cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.start_worker = 0;
+        hicar_audio_t *au = hicar_audio_create(&cfg);
+        CHECK(au != NULL);
+        CHECK(hicar_audio_mic1_start(au, HICAR_MIC_FMT_PCM, NULL, NULL) == 0);
+        hicar_audio_set_call_session_active(au, true);
+        hicar_audio_on_call_connected(au);
+        CHECK(hicar_audio_push_media_pcm(au, HICAR_AUDIO_STREAM_CAST_MUSIC, 48000, 2, music_in, 512) == 512);
+        CHECK(hicar_audio_mixer_pull(au, out, 512) == 512);
+        int expected_fb = (10000 * HICAR_AUDIO_GAIN_CALL_OV_Q8) >> 8;
+        CHECK(out[100] == expected_fb && out[101] == expected_fb);
+
+        CHECK(hicar_audio_push_media_pcm(au, HICAR_AUDIO_STREAM_CAST_MUSIC, 48000, 2, music_in, 512) == 512);
+        CHECK(hicar_audio_push_media_pcm(au, HICAR_AUDIO_STREAM_IP_CALL, 48000, 2, prompt_in, 512) == 512);
+        CHECK(hicar_audio_mixer_pull(au, out, 512) == 512);
+        CHECK(out[100] == expected_fb && out[101] == expected_fb);
+        hicar_audio_mic1_stop(au);
+        hicar_audio_destroy(au);
+    }
+
+    printf("[PASS] Suite 6: Issue #2 r4 XiaoYi post-mic reply (256/256), solo music (204/256), prompt duck & call fallback\n");
 }
 
 int main(void) {

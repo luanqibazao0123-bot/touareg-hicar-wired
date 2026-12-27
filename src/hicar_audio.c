@@ -672,6 +672,7 @@ struct hicar_audio {
     int             window_peak_abs;
     int             last_tel_peak_abs;
     int             window_tel_peak_abs;
+    int             last_music_gain_q8;
     uint32_t        route_fallback_mask; /* bitmask of g_fallback_routes already failed open */
     uint64_t        last_focus_release_ms;
     uint64_t        next_focus_retry_ms;
@@ -3408,6 +3409,7 @@ static void *playback_worker_main(void *arg) {
             last_hb_ms = now_hb;
             char hb_dev[64];
             int hb_conn, hb_ms_ent, hb_focus, hb_muted, hb_peak, hb_tpeak, hb_cmode, hb_tel, hb_vact, hb_vent;
+            int hb_mgain, hb_ovh;
             uint64_t hb_aac, hb_aerr, hb_mus, hb_ov, hb_bytes, hb_tbytes, hb_urun, hb_werr, hb_gdrop, hb_cdrop, hb_rdrop;
             uint64_t hb_crx, hb_treq, hb_tok, hb_yreq, hb_yok, hb_mheal, hb_aheal;
             au_mutex_lock(&ctx->mx);
@@ -3425,6 +3427,8 @@ static void *playback_worker_main(void *arg) {
             ctx->window_peak_abs = 0;
             hb_tpeak  = ctx->window_tel_peak_abs;
             ctx->window_tel_peak_abs = 0;
+            hb_mgain  = ctx->last_music_gain_q8;
+            hb_ovh    = ctx->overlay_hint_mask;
             hb_aac    = ctx->aac_frames_decoded;
             hb_aerr   = ctx->aac_decode_errors;
             hb_mus    = ctx->music_frames_in;
@@ -3446,7 +3450,7 @@ static void *playback_worker_main(void *arg) {
             au_mutex_unlock(&ctx->mx);
             au_log("HB dev=%s conn=%d vact=%d vent=%d ms_ent=%d focus=%d muted=%d cmode=%d tel=%d aac_dec=%llu(err=%llu) "
                    "music_in=%llu ov_in=%llu pcm_KB=%llu tel_KB=%llu call_rx=%llu tel_req=%llu/%llu yld=%llu/%llu heal=%llu/%llu "
-                   "peak=%d tpeak=%d urun=%llu write_err=%llu rdrop=%llu gdrop=%llu cdrop=%llu",
+                   "peak=%d tpeak=%d urun=%llu write_err=%llu rdrop=%llu gdrop=%llu cdrop=%llu mg=%d ovh=0x%x",
                    hb_dev, hb_conn, hb_vact, hb_vent, hb_ms_ent, hb_focus, hb_muted, hb_cmode, hb_tel,
                    (unsigned long long)hb_aac, (unsigned long long)hb_aerr,
                    (unsigned long long)hb_mus, (unsigned long long)hb_ov,
@@ -3456,7 +3460,8 @@ static void *playback_worker_main(void *arg) {
                    (unsigned long long)hb_yok, (unsigned long long)hb_yreq,
                    (unsigned long long)hb_aheal, (unsigned long long)hb_mheal,
                    hb_peak, hb_tpeak, (unsigned long long)hb_urun, (unsigned long long)hb_werr,
-                   (unsigned long long)hb_rdrop, (unsigned long long)hb_gdrop, (unsigned long long)hb_cdrop);
+                   (unsigned long long)hb_rdrop, (unsigned long long)hb_gdrop, (unsigned long long)hb_cdrop,
+                   hb_mgain, hb_ovh);
         }
     }
     return NULL;
@@ -4217,6 +4222,10 @@ static size_t mixer_pull_locked(hicar_audio_t *ctx, int16_t *out_stereo, size_t 
 
     int duck_active_any = 0;
     int32_t peak_abs = 0;
+    int last_mgain_q8 = HICAR_AUDIO_GAIN_FULL_Q8;
+    const int ai_bit = 1 << ((int)HICAR_AUDIO_STREAM_AI_ASSISTANT & 31);
+    int ai_hint = (ctx->overlay_hint_mask & ai_bit) != 0;
+    int non_ai_hint = (ctx->overlay_hint_mask & ~ai_bit) != 0;
     for (size_t i = 0; i < num_frames; i++) {
         int16_t ml = 0, mr = 0;
         int16_t vl = 0, vr = 0;
@@ -4239,13 +4248,18 @@ static size_t mixer_pull_locked(hicar_audio_t *ctx, int16_t *out_stereo, size_t 
             has_ov_audio = 1;
             duck_now = 1;
         }
-        if (ctx->overlay_hint_mask != 0) {
+        /* Issue #2 r4: Do NOT let voiceState=1 (AI_ASSISTANT) — or a long-lived
+         * Nav focus TTS hint while prompt_bus is completely empty during an active
+         * assistant turn — crush XiaoYi replies mixed on music_bus to 64/256 (-12dB). */
+        if (non_ai_hint && !ai_hint) {
             duck_now = 1;
         }
 
         /* True 4-bus parallel amplitude mixing:
          *   - Full-duplex call/ring (call_duplex != 0):
-         *       music  = 0 (zero echo leak into MIC6)
+         *       music  = 0 (zero echo leak into MIC6), EXCEPT safety net 204/256 if
+         *                mic1 is active with no dedicated voice_bus/overlay audio yet
+         *                (prevents muting a virtualModem call mixed onto music_bus).
          *       voice  = 204/256 (~-2dB, NEVER muted by mic_active!)
          *       ring   = 230/256 (~-1dB, NEVER muted by mic_active!)
          *       prompt = 128/256 (-6dB soft notification/nav during call)
@@ -4259,17 +4273,20 @@ static size_t mixer_pull_locked(hicar_audio_t *ctx, int16_t *out_stereo, size_t 
          *           e.g. Huawei Mate 70 / HiCar 14.x mixing XiaoYi reply into music_bus
          *           when Nav focus is inactive -> keep music_bus clearly audible at
          *           204/256 (~-2dB) instead of crushing it to 16/256 (-24.08dB)!
-         *           Do NOT gate on duck_now because voiceState=1 sets AI_ASSISTANT in
-         *           overlay_hint_mask even when prompt_bus is completely empty.
-         *   - Normal music + nav/TTS/notification:
-         *       music = 64/256 (-12dB ducking) when overlay active, else 256/256;
+         *   - Normal music + nav/TTS/notification (!call_duplex && !mic_on):
+         *       music = 64/256 (-12dB ducking) when overlay audio active (or non-AI hint),
+         *               else 256/256 (keeps XiaoYi post-mic reply at full 0dB!).
          *       voice/ring/prompt = 256/256 (1.0x). */
         int music_gain_q8;
         int voice_gain_q8;
         int ring_gain_q8;
         int prompt_gain_q8;
         if (call_duplex) {
-            music_gain_q8  = 0;
+            if (mic_on && mic_q8 != 0 && !has_ov_audio && !ctx->has_call_voice_pcm) {
+                music_gain_q8 = HICAR_AUDIO_GAIN_CALL_OV_Q8;
+            } else {
+                music_gain_q8 = 0;
+            }
             voice_gain_q8  = HICAR_AUDIO_GAIN_CALL_OV_Q8;
             ring_gain_q8   = HICAR_AUDIO_GAIN_CALL_RING_Q8;
             prompt_gain_q8 = HICAR_AUDIO_GAIN_CALL_PROMPT_Q8;
@@ -4291,6 +4308,7 @@ static size_t mixer_pull_locked(hicar_audio_t *ctx, int16_t *out_stereo, size_t 
             ring_gain_q8   = HICAR_AUDIO_GAIN_FULL_Q8;
             prompt_gain_q8 = HICAR_AUDIO_GAIN_FULL_Q8;
         }
+        last_mgain_q8 = music_gain_q8;
         if (duck_now) {
             duck_active_any = 1;
             ctx->ducked_frames++;
@@ -4321,6 +4339,7 @@ static size_t mixer_pull_locked(hicar_audio_t *ctx, int16_t *out_stereo, size_t 
         if (ar > peak_abs) peak_abs = ar;
     }
 
+    ctx->last_music_gain_q8 = last_mgain_q8;
     ctx->last_peak_abs = (int)peak_abs;
     if ((int)peak_abs > ctx->window_peak_abs) {
         ctx->window_peak_abs = (int)peak_abs;

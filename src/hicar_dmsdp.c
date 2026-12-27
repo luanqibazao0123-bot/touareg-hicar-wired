@@ -1568,7 +1568,7 @@ static void dmsdp_feed_decrypted_rtp(hicar_dmsdp_t *ctx, const uint8_t *rtp, siz
         static uint32_t s_trl_logs = 0u;
         static int s_last_trl_bus = -999;
         static uint32_t s_last_trl_ssrc = 0xFFFFFFFFu;
-        if (s_trl_logs < 16u && (u.normalized_bus != s_last_trl_bus || ssrc != s_last_trl_ssrc)) {
+        if (s_trl_logs < 64u && (u.normalized_bus != s_last_trl_bus || ssrc != s_last_trl_ssrc)) {
             s_last_trl_bus = u.normalized_bus;
             s_last_trl_ssrc = ssrc;
             s_trl_logs++;
@@ -2524,6 +2524,13 @@ static void dmsdp_dispatch_one_record(hicar_dmsdp_t *ctx, uint32_t module, int32
         }
 
         if (valid) {
+            static uint32_t s_af_logs = 0u;
+            if (s_af_logs < 48u) {
+                s_af_logs++;
+                HICAR_LOGI(DMSDP_TAG, "audioFocus #%u mod=%u type=%d focusType=%d usage=%d content=%d multi=%d",
+                           (unsigned)s_af_logs, (unsigned)module, (int)type,
+                           evt.focus_type, evt.usage, evt.content_type, evt.is_multi_bus ? 1 : 0);
+            }
             dmsdp_mutex_lock(&ctx->mu);
             ctx->stats.audio_focus_evts++;
             dmsdp_mutex_unlock(&ctx->mu);
@@ -2532,6 +2539,53 @@ static void dmsdp_dispatch_one_record(hicar_dmsdp_t *ctx, uint32_t module, int32
             }
         }
         return;
+    }
+
+    /* Module 1 type 523: Huawei HiCar virtualModem capability query/control (Issue #2 r4).
+     * Official spec: phone sends {"service":"virtualModem","subService":"capability","command":0};
+     * head unit replies with command=1 and errorCode=100000 (supported) or 100003 (unsupported).
+     * Escape hatch: /tmp/hicar_disable_virtual_modem replies 100003 with data.showCallUI=0. */
+    if (module == HICAR_DMSDP_MOD_APP && type == 523 && data && data_len > 0u && data[0] == '{') {
+        cJSON *j = cJSON_ParseWithLength((const char *)data, data_len);
+        if (j) {
+            const cJSON *svc = cJSON_GetObjectItemCaseSensitive(j, "service");
+            const cJSON *sub = cJSON_GetObjectItemCaseSensitive(j, "subService");
+            int cmd = dmsdp_json_get_int_compat(j, "command", -1);
+            if (cJSON_IsString(svc) && svc->valuestring &&
+                strcmp(svc->valuestring, "virtualModem") == 0) {
+                if (cJSON_IsString(sub) && sub->valuestring &&
+                    strcmp(sub->valuestring, "capability") == 0 && cmd == 0) {
+                    FILE *ff = fopen("/tmp/hicar_disable_virtual_modem", "rb");
+                    bool vm_disabled = (ff != NULL);
+                    if (ff) fclose(ff);
+                    const char *resp = vm_disabled
+                        ? "{\"service\":\"virtualModem\",\"subService\":\"capability\",\"command\":1,\"errorCode\":100003,\"data\":{\"showCallUI\":0}}"
+                        : "{\"service\":\"virtualModem\",\"subService\":\"capability\",\"command\":1,\"errorCode\":100000}";
+                    int rc = dmsdp_ctrl_send_record(ctx, HICAR_DMSDP_MOD_APP, 523,
+                                                    (const uint8_t *)resp, strlen(resp));
+                    HICAR_LOGI(DMSDP_TAG, "Replied virtualModem capability (523) -> %s (rc=%d)",
+                               vm_disabled ? "disabled(100003,showCallUI=0)" : "supported(100000)", rc);
+                    cJSON_Delete(j);
+                    return;
+                }
+                static uint32_t s_vm_logs = 0u;
+                if (s_vm_logs < 32u) {
+                    char sample[224];
+                    size_t cp = (data_len < sizeof(sample) - 1u) ? data_len : (sizeof(sample) - 1u);
+                    for (size_t i = 0u; i < cp; i++) {
+                        unsigned char c = data[i];
+                        sample[i] = (c >= 0x20u && c <= 0x7Eu) ? (char)c : '.';
+                    }
+                    sample[cp] = '\0';
+                    s_vm_logs++;
+                    HICAR_LOGI(DMSDP_TAG, "virtualModem (523) #%u (%zu B): %s",
+                               (unsigned)s_vm_logs, data_len, sample);
+                }
+                cJSON_Delete(j);
+                return;
+            }
+            cJSON_Delete(j);
+        }
     }
 
     /* Unverified module=1 types (e.g., 17/500/502/519/523): log compact sanitized JSON sample for future TBT/HUD mapping */
