@@ -3646,7 +3646,7 @@ public final class HicarBridgeTest {
                 "hicar_no_dm_front MUST keep centered-small unclipped at (423,173,1276x570)");
             flagNoFront.delete();
 
-            // 4h. Session end restores [16,59] cleanly
+            // 4h. Session end restores [16,59] cleanly, AND preserves unitHasCenteredCarlifeBox!
             Object[] r4EndCentered = new Object[] {
                 new Integer(0), new Integer(59),
                 new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
@@ -3657,8 +3657,43 @@ public final class HicarBridgeTest {
             check(hmiProbe.maybePromoteShowDisplayablesArgs(showEndArgs, t0 + 1500L), "re-promote [59,16]");
             hmiProbe.setVirtualHiCarActive(false);
             check(!hmiProbe.isDmFrontActive() && !hmiProbe.isCenteredCropPromoted()
+                && hmiProbe.isUnitCenteredCarlifeBox()
                 && lastShowOrder[0] == 16 && lastShowOrder[1] == 59,
-                "setVirtualHiCarActive(false) MUST restore [16,59]");
+                "setVirtualHiCarActive(false) restores [16,59] while preserving unitHasCenteredCarlifeBox");
+
+            // 4i. r5 REGRESSION: Reconnect where CachingDisplayManager SKIPS setCropping(0,59)
+            // MUST still re-arm centeredCropPromoted and promote [16,59] -> [59,16]!
+            hmiProbe.handleShowDisplayables(new int[] { 16 });
+            int callsShowBefore = dmCalls[0];
+            int callsCropBefore = dmCalls[1];
+            hmiProbe.setVirtualHiCarActive(true);
+            check(hmiProbe.isCenteredCropPromoted() && hmiProbe.isUnitCenteredCarlifeBox(),
+                "r5 reconnect MUST re-arm centeredCropPromoted even without new setCropping");
+            Object[] reconnShowArgs = new Object[] { new Integer(0), new int[] { 16, 59 }, new Integer(12) };
+            check(hmiProbe.maybePromoteShowDisplayablesArgs(reconnShowArgs, t0 + 2000L),
+                "r5 reconnect showDisplayables([16,59]) MUST promote -> [59,16] without setCropping");
+            int[] reconnPromoted = (int[]) reconnShowArgs[1];
+            check(reconnPromoted[0] == 59 && reconnPromoted[1] == 16 && hmiProbe.isDmFrontActive(),
+                "r5 reconnect promoted array is [59,16] and dmFrontActive=true");
+            hmiProbe.handleShowDisplayables(reconnPromoted);
+            hmiProbe.syncDmFrontState(t0 + 2100L);
+            check(dmCalls[0] == callsShowBefore + 1 && lastShowOrder[0] == 59 && lastShowOrder[1] == 16
+                && dmCalls[1] == callsCropBefore + 1 && lastCropDst[0] == 240 && lastCropDst[1] == 80
+                && lastCropDst[2] == 1672 && lastCropDst[3] == 748,
+                "r5 reconnect reassert locks [59,16] + (240,80,1672x748)");
+
+            // 4j. Opt-out /tmp/hicar_no_dm_front mid-boot restores raw unclipped (423,173,1276x570)
+            writeText(flagNoFront, "1\n");
+            hmiProbe.syncDmFrontState(t0 + 2200L);
+            check(!hmiProbe.isDmFrontActive() && lastShowOrder[0] == 16 && lastShowOrder[1] == 59
+                && lastCropDst[0] == 423 && lastCropDst[1] == 173
+                && lastCropDst[2] == 1276 && lastCropDst[3] == 570,
+                "r5 opt-out hicar_no_dm_front restores [16,59] AND raw centered rect (423,173,1276x570)");
+            flagNoFront.delete();
+            hmiProbe.setVirtualHiCarActive(false);
+            hmiProbe.setVirtualHiCarActive(true);
+            check(hmiProbe.isCenteredCropPromoted(), "removing hicar_no_dm_front re-arms on next reconnect");
+            hmiProbe.setVirtualHiCarActive(false);
 
             hmiProbe.stop();
             udp.close();

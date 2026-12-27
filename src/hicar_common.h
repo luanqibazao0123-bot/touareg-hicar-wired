@@ -184,7 +184,7 @@ const char *hicar_err_str(int err);
 #define HICAR_DEFAULT_FPS           60u
 
 /* Daemon release version */
-#define HICAR_DAEMON_VERSION        "2.0.12-issue3-r4"
+#define HICAR_DAEMON_VERSION        "2.0.12-issue3-r5"
 #define HICAR_VERSION               HICAR_DAEMON_VERSION
 #define HICAR_VERSION_STR           HICAR_DAEMON_VERSION
 

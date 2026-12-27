@@ -1,48 +1,40 @@
-Issue #3 & #1 combined temporary test package (v2.0.12-issue3-r4). Not a formal release. Do not merge into main.
-Base: test/issue3 (402d620, v2.0.12-issue3-r3).
+Issue #3 & #1 combined temporary test package (v2.0.12-issue3-r5). Not a formal release. Do not merge into main.
+Base: test/issue3 (e4706d0, v2.0.12-issue3-r4).
 
-Changes in v2.0.12-issue3-r4:
-  1. Unclipped fullscreen fix for stock unpatched Cm_429C.jxe (VWHicarBridge.jar):
-     - Root cause proven by r3 photo + logs (hicar_logs_20261227_03.zip) & P2878 firmware analysis:
-       * r3's setCropping(0, 59) rewrite DID expand Displayable 59 to (240,80,1672x748)
-         (src was already 0,0,1672x748).
-       * However, on units with stock unpatched skin3/viewhandler.zip Cm_429C.jxe (Issue #3 & #1),
-         Displayable 16 (HMI layer) sits ON TOP of Displayable 59 in showDisplayables(0, [16,59])
-         and only punches a 1276x656 transparent cutout (with the visible thin grey border frame
-         cropping the 1672:748 image to 1276x570 at (423,173)).
-       * As a result, expanding 59 behind 16 caused all 4 edges to be clipped by 16's peephole:
-         left 183px, top 93px, right 213px, bottom 85px.
-       * By contrast, Issue #2 (240,84,1680x751) and Issue #4 (395,80,1525x720) already had
-         fullscreen cutouts on Displayable 16 with no grey border frame.
-     - Pure in-memory fix (zero flash/skin3 modification!):
-       * When centered-small (423,173,1276x570) is rewritten to (240,80,1672x748), HmiViewProbe
-         also promotes showDisplayables(0, [16,59], sid) -> [59,16] (placing video Displayable 59
-         in front of HMI 16 strictly inside 240,80,1672x748, leaving OEM left dock, top bar, and
-         bottom climate bar 100% uncovered) and reasserts showDisplayables + setCropping 80ms later
-         (matching the proven P2878 DisplayBridge.java sequence).
-       * Instant 0ms yield back to [16,59] on ANY popup / speech / parking/RVC / climate panel /
-         seat pushup / GridMenu / backlight-off / power-off / disconnect / CarPlay or ICCOA yield,
-         and automatic restore to [59,16] when overlays clear.
-       * Never alters [16,17] (RVC) or non-{16,59} displayable arrays.
-       * Never alters Z-order on Issue #2 normal fullscreen or Issue #4 shifted fullscreen cars.
-     - Escape hatches:
-       * /tmp/hicar_no_dm_front: disable [59,16] front promotion AND leave centered-small unclipped
-         at (423,173,1276x570) (safe r2 fallback; never regresses into r3 peephole crop).
-       * /tmp/hicar_no_crop_fix: disable both setCropping normalization and [59,16] promotion.
-       * /tmp/hicar_bigtile_passthrough: revert BigTile touch back to passthrough.
-     - Added dm_front_enabled, dm_front_active, centered_crop_promoted to hicar_touch_probe.state.
-  2. BigTile / fullscreen touch preserved (VWHicarBridge.jar):
-     - Keeps r2/r3 verified interactive touch inside the active crop rect (0 regression).
-  3. Wired STS code=17 diagnostics & self-heal (touareg_hicard, bumped to v2.0.12-issue3-r4):
-     - r3 diagnostics (hicar_logs_20261227_03.zip) confirmed:
-       authForm=0, op=2, ver=1.0.0/1.0.0, keyLenType=str, peerUtType=str,
-       rootKeys=[authForm,message,payload],
-       keys=[challenge,epk,operationCode,version,pkgName,serviceType,peerAuthId,peerUserType,keyLength],
-       selfVerify=1, selfPubFp/peerPubFp/paidMatch=1 unchanged before & after PAKE M3.
-     - Phone (HarmonyOS 7.0 / HiCar 15.2.0.255) still returns inform_error code=17 (not code=26)
-       and ignores forced has_pin=true + pin_code as long as its local pairing record exists.
-     - Root cause remains HiCar 15.2.0.255 phone-side proof verification (unfixed in r4);
-       intentionally does NOT rotate deviceId or wipe trust.json.
+Changes in v2.0.12-issue3-r5:
+  1. Reconnect fullscreen [59,16] persistence fix (VWHicarBridge.jar):
+     - Root cause proven by r4 logs (hicar_logs_20261227_04.zip):
+       * Connection #1 (+150.853s) received setCropping(0,59) dst=(423,173,1276x570),
+         armed centeredCropPromoted=true, promoted showDisplayables(0,[16,59]) -> [59,16],
+         and reasserted [59,16] + (240,80,1672x748). Real-car test confirmed TRUE FULLSCREEN!
+       * On disconnect #1 (+524.691s), setVirtualHiCarActive(false) restored [16,59] AND
+         cleared centeredCropPromoted=false.
+       * On Connection #2 (+702.385s) and #3 (+793.894s), VW HMI's CachingDisplayManager
+         cached displayable 59's crop from Connection #1 and SKIPPED calling setCropping(0,59),
+         calling only showDisplayables(0,[16,59]). Because centeredCropPromoted had been wiped,
+         r4 did NOT promote [16,59] -> [59,16] while displaymanager kept dst=(240,80,1672x748),
+         reproducing the r3 4-side peephole clip!
+     - Fix:
+       * Added sticky per-boot unitHasCenteredCarlifeBox (and saved rawCenteredDstX/Y/W/H),
+         cleared ONLY if a real non-centered fullscreen setCropping arrives (never cleared on
+         session disconnect).
+       * On every reconnect (setVirtualHiCarActive(true)), re-arms centeredCropPromoted=true
+         automatically so showDisplayables(0,[16,59]) promotes -> [59,16] even when HMI skips
+         setCropping(0,59), followed by 80ms reassert of [59,16] + (240,80,1672x748).
+       * If /tmp/hicar_no_dm_front or /tmp/hicar_no_crop_fix is enabled after first connect,
+         restores [16,59] AND raw centered dst (423,173,1276x570) so it never stays stuck in r3 clip.
+       * Added unit_centered_carlife_box to hicar_touch_probe.state.
+       * Preserves instant 0ms overlay/popup/climate/RVC/power-off yield back to [16,59],
+         and keeps #2 / #4 fullscreen cars strictly on OEM [16,59] Z-order.
+  2. Unchanged / honest status on open items (touareg_hicard bumped to v2.0.12-issue3-r5):
+     - Wired STS code=17 (HarmonyOS 7.0 / HiCar 15.2.0.255): still returns code=17 and ignores
+       forced has_pin=true + pin_code while the phone retains its old record. No deviceId rotation
+       or trust.json wipe applied.
+     - Call audio / mic1 observation from r4 logs (not modified in r5; needs dedicated capture
+       route diagnostics): on conn #1 during calls mic1 SETUP returned ephemeral server_port and
+       no TCP client connected (while call_rx=344 arrived on MPL8 conn=167 with tel=0); on conn
+       #2/#3 mic1 connected on port 7202 and opened /dev/snd/MIC6 but logged peak=0 on every block.
+       Also hfp_yield(session) disconnects OEM BT HFP during active projection.
 
 Notes:
   - Does NOT bundle skin_pack/icon_on_mirrorlink (App-Connect HiCar icon is a separate skin patch).

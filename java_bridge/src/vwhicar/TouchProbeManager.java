@@ -701,6 +701,7 @@ final class TouchProbeManager implements Runnable, HmiViewProbe.EventCallback {
                 sb.append("dm_front_enabled=").append(hmiProbe.isDmFrontEnabled()).append('\n');
                 sb.append("dm_front_active=").append(hmiProbe.isDmFrontActive()).append('\n');
                 sb.append("centered_crop_promoted=").append(hmiProbe.isCenteredCropPromoted()).append('\n');
+                sb.append("unit_centered_carlife_box=").append(hmiProbe.isUnitCenteredCarlifeBox()).append('\n');
             }
             sb.append("real_carplay_busy=").append(nativeHost.isRealDeviceBusy()).append('\n');
             sb.append("real_carplay_src=").append(nativeHost.getRealBusySource()).append('\n');

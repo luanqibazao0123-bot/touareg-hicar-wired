@@ -125,6 +125,11 @@ final class HmiViewProbe implements Runnable {
     private final File flagNoCropFix;
     private final File flagNoDmFront;
     private volatile boolean virtualHiCarActive = false;
+    private volatile boolean unitHasCenteredCarlifeBox = false;
+    private volatile int rawCenteredDstX = 423;
+    private volatile int rawCenteredDstY = 173;
+    private volatile int rawCenteredDstW = 1276;
+    private volatile int rawCenteredDstH = 570;
     private volatile boolean centeredCropPromoted = false;
     private volatile boolean dmFrontActive = false;
     private volatile boolean selfDmCall = false;
@@ -232,7 +237,20 @@ final class HmiViewProbe implements Runnable {
     void setVirtualHiCarActive(boolean active) {
         boolean wasActive = this.virtualHiCarActive;
         this.virtualHiCarActive = active;
-        if (wasActive && !active) {
+        if (!wasActive && active) {
+            if (unitHasCenteredCarlifeBox) {
+                if (!flagNoCropFix.exists() && !flagNoDmFront.exists()) {
+                    centeredCropPromoted = true;
+                    dmFrontUsedForSession = true;
+                    ProbeLog.log("[DM_HOOK] re-armed [59,16] for reconnect (unitHasCenteredCarlifeBox=true)");
+                } else {
+                    centeredCropPromoted = false;
+                    dmFrontUsedForSession = false;
+                    invokeDmSetCroppingRect(rawCenteredDstX, rawCenteredDstY, rawCenteredDstW, rawCenteredDstH,
+                        "reconnect_optout_raw");
+                }
+            }
+        } else if (wasActive && !active) {
             if (dmFrontActive) {
                 invokeDmShowDisplayables(false, "session_end");
             }
@@ -257,6 +275,10 @@ final class HmiViewProbe implements Runnable {
 
     boolean isCenteredCropPromoted() {
         return centeredCropPromoted;
+    }
+
+    boolean isUnitCenteredCarlifeBox() {
+        return unitHasCenteredCarlifeBox;
     }
 
     boolean isOverlayBlockingFront() {
@@ -316,6 +338,14 @@ final class HmiViewProbe implements Runnable {
             && dstW >= 1180 && dstW <= 1360
             && dstH >= 520 && dstH <= 620);
 
+        if (centeredCarlifeBox) {
+            unitHasCenteredCarlifeBox = true;
+            rawCenteredDstX = dstX;
+            rawCenteredDstY = dstY;
+            rawCenteredDstW = dstW;
+            rawCenteredDstH = dstH;
+        }
+
         if (centeredCarlifeBox && flagNoDmFront.exists()) {
             centeredCropPromoted = false;
             if (dmFrontActive) {
@@ -331,6 +361,7 @@ final class HmiViewProbe implements Runnable {
 
         if (!shiftedFull && !centeredCarlifeBox) {
             if (dstW >= 1400 && dstH >= 640) {
+                unitHasCenteredCarlifeBox = false;
                 centeredCropPromoted = false;
                 if (dmFrontActive) {
                     invokeDmShowDisplayables(false, "normal_full");
@@ -349,6 +380,7 @@ final class HmiViewProbe implements Runnable {
             centeredCropPromoted = true;
             dmFrontUsedForSession = true;
         } else {
+            unitHasCenteredCarlifeBox = false;
             centeredCropPromoted = false;
             if (dmFrontActive) {
                 invokeDmShowDisplayables(false, "shifted_full");
@@ -544,6 +576,10 @@ final class HmiViewProbe implements Runnable {
     }
 
     private boolean invokeDmSetCroppingFull(String reason) {
+        return invokeDmSetCroppingRect(STD_FULL_X, STD_FULL_Y, STD_FULL_W, STD_FULL_H, reason);
+    }
+
+    private boolean invokeDmSetCroppingRect(int dx, int dy, int dw, int dh, String reason) {
         ensureDisplayMgmtServiceBound();
         Object svc = dmSvc;
         Method mc = mDmSetCropping;
@@ -554,10 +590,10 @@ final class HmiViewProbe implements Runnable {
             mc.invoke(svc, new Object[] {
                 new Integer(0), new Integer(59),
                 new Integer(0), new Integer(0), new Integer(STD_FULL_W), new Integer(STD_FULL_H),
-                new Integer(STD_FULL_X), new Integer(STD_FULL_Y), new Integer(STD_FULL_W), new Integer(STD_FULL_H)
+                new Integer(dx), new Integer(dy), new Integer(dw), new Integer(dh)
             });
             ProbeLog.log("[DM_HOOK] reassert setCropping(0, 59, 0,0," + STD_FULL_W + "x" + STD_FULL_H
-                + " -> " + STD_FULL_X + "," + STD_FULL_Y + "," + STD_FULL_W + "x" + STD_FULL_H
+                + " -> " + dx + "," + dy + "," + dw + "x" + dh
                 + ") reason=" + reason);
             return true;
         } catch (Throwable t) {
@@ -569,7 +605,7 @@ final class HmiViewProbe implements Runnable {
     }
 
     synchronized void syncDmFrontState(long nowMs) {
-        if (!dmFrontUsedForSession && !dmFrontActive) return;
+        if (!dmFrontUsedForSession && !dmFrontActive && !unitHasCenteredCarlifeBox) return;
 
         boolean wantFront = virtualHiCarActive
             && display59Visible
@@ -580,12 +616,16 @@ final class HmiViewProbe implements Runnable {
 
         if (dmFrontActive && !wantFront) {
             pendingDmFrontReassertMs = 0L;
+            boolean optOut = flagNoCropFix.exists() || flagNoDmFront.exists();
             String reason = !virtualHiCarActive ? "inactive"
                 : (!display59Visible ? "hidden59"
                 : (flagNoCropFix.exists() ? "no_crop_fix"
                 : (flagNoDmFront.exists() ? "no_dm_front"
                 : (!centeredCropPromoted ? "not_centered" : "overlay_or_power"))));
             invokeDmShowDisplayables(false, reason);
+            if (optOut && unitHasCenteredCarlifeBox) {
+                invokeDmSetCroppingRect(rawCenteredDstX, rawCenteredDstY, rawCenteredDstW, rawCenteredDstH, reason);
+            }
             dmFrontActive = false;
             return;
         }
