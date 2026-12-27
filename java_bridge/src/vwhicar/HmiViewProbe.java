@@ -112,11 +112,17 @@ final class HmiViewProbe implements Runnable {
     static final long CLAMP15_OFF_DEBOUNCE_MS = 1500L;
     static final int MIN_VALID_CROP59_W = 600;
     static final int MIN_VALID_CROP59_H = 200;
+    static final int STD_FULL_X = 240;
+    static final int STD_FULL_Y = 80;
+    static final int STD_FULL_W = 1672;
+    static final int STD_FULL_H = 748;
     static final long BIGTILE_ANIM_DEBOUNCE_MS = 150L;
     static final int BIGTILE_JITTER_PX = 8;
 
     private final BundleContext ctx;
     private final File flagPowerOffOnClamp15;
+    private final File flagNoCropFix;
+    private volatile boolean virtualHiCarActive = false;
     private final long delayMs;
     private final MirrorLinkHider mirrorLinkHider;
     private volatile EventCallback callback = null;
@@ -201,9 +207,82 @@ final class HmiViewProbe implements Runnable {
 
     HmiViewProbe(BundleContext ctx, String tmpDir, long delayMs) {
         this.ctx = ctx;
-        this.flagPowerOffOnClamp15 = new File((tmpDir != null) ? tmpDir : "/tmp", "hicar_poweroff_on_clamp15");
+        String dir = (tmpDir != null) ? tmpDir : "/tmp";
+        this.flagPowerOffOnClamp15 = new File(dir, "hicar_poweroff_on_clamp15");
+        this.flagNoCropFix = new File(dir, "hicar_no_crop_fix");
         this.delayMs = delayMs;
         this.mirrorLinkHider = new MirrorLinkHider(ctx, tmpDir);
+    }
+
+    void setVirtualHiCarActive(boolean active) {
+        this.virtualHiCarActive = active;
+    }
+
+    boolean isCropFixEnabled() {
+        return !flagNoCropFix.exists();
+    }
+
+    /**
+     * Normalizes abnormal P2878 Cm_429C setCropping(0, 59) viewports ONLY while our virtual
+     * Huawei HiCar session is active (never touches OEM CarPlay / ICCOA) and unless opted out
+     * via /tmp/hicar_no_crop_fix:
+     *   1) Shifted fullscreen (Issue #4): dst=(395,80,1525x720) -> (240,80,1672x748)
+     *   2) Centered scaled-down CarLife frame (Issue #1/#3): dst=(423,173,1276x570)
+     *      -> (240,80,1672x748), also expanding src=(0,0,<1672x<748) to (0,0,1672x748)
+     *      so edges (e.g. safety disclaimer text) are not clipped.
+     * Leaves normal fullscreen (e.g. Issue #2 dst=(240,84,1680x751)) untouched.
+     */
+    boolean maybeFixSetCropping59Args(Object[] callArgs) {
+        if (!virtualHiCarActive || callArgs == null || callArgs.length < 10) return false;
+        if (flagNoCropFix.exists()) return false;
+        int dispId = HmiReflect.toInt(callArgs[0], -1);
+        int displayable = HmiReflect.toInt(callArgs[1], -1);
+        if (dispId != 0 || displayable != 59) return false;
+
+        int srcX = HmiReflect.toInt(callArgs[2], 0);
+        int srcY = HmiReflect.toInt(callArgs[3], 0);
+        int srcW = HmiReflect.toInt(callArgs[4], 0);
+        int srcH = HmiReflect.toInt(callArgs[5], 0);
+        int dstX = HmiReflect.toInt(callArgs[6], 0);
+        int dstY = HmiReflect.toInt(callArgs[7], 0);
+        int dstW = HmiReflect.toInt(callArgs[8], 0);
+        int dstH = HmiReflect.toInt(callArgs[9], 0);
+
+        boolean shiftedFull = (dstW >= 1400 && dstH >= 640 && dstH <= 780
+            && dstX > STD_FULL_X + 20 && (dstX + dstW) >= 1880 && dstW < STD_FULL_W - 12);
+        boolean centeredCarlifeBox = (dstX >= 380 && dstX <= 480
+            && dstY >= 140 && dstY <= 210
+            && dstW >= 1180 && dstW <= 1360
+            && dstH >= 520 && dstH <= 620);
+
+        if (!shiftedFull && !centeredCarlifeBox) {
+            if (dstW > 0 && dstH > 0) {
+                ProbeLog.log("[DM_HOOK] setCropping(0, 59) pass src=(" + srcX + "," + srcY + "," + srcW + "x" + srcH
+                    + ") dst=(" + dstX + "," + dstY + "," + dstW + "x" + dstH + ") fixed=false");
+            }
+            return false;
+        }
+
+        boolean srcFixed = false;
+        if (srcX == 0 && srcY == 0 && srcW > 0 && srcH > 0
+                && (srcW < STD_FULL_W || srcH < STD_FULL_H)) {
+            callArgs[2] = new Integer(0);
+            callArgs[3] = new Integer(0);
+            callArgs[4] = new Integer(STD_FULL_W);
+            callArgs[5] = new Integer(STD_FULL_H);
+            srcFixed = true;
+        }
+        callArgs[6] = new Integer(STD_FULL_X);
+        callArgs[7] = new Integer(STD_FULL_Y);
+        callArgs[8] = new Integer(STD_FULL_W);
+        callArgs[9] = new Integer(STD_FULL_H);
+        ProbeLog.log("[DM_HOOK] setCropping(0, 59) corrected "
+            + (centeredCarlifeBox ? "centered-small" : "shifted-full")
+            + " src=(" + srcX + "," + srcY + "," + srcW + "x" + srcH
+            + ") dst=(" + dstX + "," + dstY + "," + dstW + "x" + dstH
+            + ") -> dst=(" + STD_FULL_X + "," + STD_FULL_Y + "," + STD_FULL_W + "x" + STD_FULL_H
+            + ") src_fixed=" + srcFixed);
+        return true;
     }
 
     void setCallback(EventCallback cb) {
@@ -1289,6 +1368,7 @@ final class HmiViewProbe implements Runnable {
             int dispId = HmiReflect.toInt(callArgs[0], -1);
             int displayable = HmiReflect.toInt(callArgs[1], -1);
             if (dispId == 0 && displayable == 59) {
+                maybeFixSetCropping59Args(callArgs);
                 int destX = HmiReflect.toInt(callArgs[6], 0);
                 int destY = HmiReflect.toInt(callArgs[7], 0);
                 int destW = HmiReflect.toInt(callArgs[8], 0);

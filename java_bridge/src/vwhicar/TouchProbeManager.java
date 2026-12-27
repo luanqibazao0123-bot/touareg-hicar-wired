@@ -696,7 +696,9 @@ final class TouchProbeManager implements Runnable, HmiViewProbe.EventCallback {
             sb.append("native59=").append(nativeHost.getStateSummary()).append('\n');
             sb.append("native59_active=").append(nativeHost.isActive()).append('\n');
             sb.append("native59_confirmed=").append(nativeHost.isDisplay59Confirmed()).append('\n');
-            sb.append("bigtile_promote_sent=").append(nativeHost.isBigTilePromoteSent()).append('\n');
+            if (hmiProbe != null) {
+                sb.append("crop_fix_enabled=").append(hmiProbe.isCropFixEnabled()).append('\n');
+            }
             sb.append("real_carplay_busy=").append(nativeHost.isRealDeviceBusy()).append('\n');
             sb.append("real_carplay_src=").append(nativeHost.getRealBusySource()).append('\n');
             sb.append("iccoa_peer_busy=").append(nativeHost.isIccoaPeerActive()).append('\n');

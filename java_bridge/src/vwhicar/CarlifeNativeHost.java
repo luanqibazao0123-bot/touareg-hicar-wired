@@ -71,8 +71,6 @@ final class CarlifeNativeHost {
     static final long HANDSHAKE_TIMEOUT_MS = 6500L;
     static final long MODE_REQ_DELAY_MS = 150L;
     static final long CIO_FALLBACK_DELAY_MS = 600L;
-    static final long CIO_BIGTILE_PROMOTE_DELAY_MS = 1200L;
-    static final long CIO_BIGTILE_PROMOTE_MAX_MS = 8000L;
     static final long IDLE_CARPLAY_PROBE_INTERVAL_MS = 1500L;
     static final long LISTENER_BUSY_GRACE_MS = 3000L;
     static final long CL_STATUS_STALE_MS = 6000L;
@@ -150,7 +148,6 @@ final class CarlifeNativeHost {
     private volatile long startServiceAtMs = 0L;
     private volatile boolean modeChangeSent = false;
     private volatile boolean cioFallbackSent = false;
-    private volatile boolean bigTilePromoteSent = false;
     private volatile boolean setModeVideoGranted = false;
     private volatile int currentScreenOwner = RESOURCEOWNER_MAINUNIT;
     private volatile int setModeCount = 0;
@@ -238,7 +235,6 @@ final class CarlifeNativeHost {
     boolean isStartServiceReceived() { return startServiceReceived; }
     boolean isModeChangeSent() { return modeChangeSent; }
     boolean isCioFallbackSent() { return cioFallbackSent; }
-    boolean isBigTilePromoteSent() { return bigTilePromoteSent; }
     int getSetModeCount() { return setModeCount; }
     long getButtonEventsForwarded() { return buttonEventsForwarded; }
     long getEntryClickCount() { return entryClickCount; }
@@ -416,29 +412,6 @@ final class CarlifeNativeHost {
             if (!display59Confirmed && setModeVideoGranted && hmiProbe != null
                     && isCarlifeStageView(hmiProbe.getStageViewName())) {
                 confirmDisplay59("setMode+Cm_429C");
-            }
-
-            // Issue #3/#1: On P2878, starting from Sm_B005 Home BigTile can leave [16,59]
-            // confirmed inside Cm_429C with viewState=2 BIGTILE (423,173,1276x570) because
-            // setModeVideoGranted arrived before CIO fallback ran. Attempt a single bounded
-            // CIO ShowContent(HMI_SMARTPHONEINTEGRATION) promote during initial connect only.
-            if (display59Confirmed && setModeVideoGranted && !bigTilePromoteSent && !cioFallbackSent
-                    && startServiceAtMs > 0L && hmiProbe != null
-                    && hmiProbe.isDisplay59Visible()
-                    && hmiProbe.getViewState59() == UdpTouchForwarder.VIEW_STATE_BIGTILE
-                    && !hmiProbe.isOverlayOccluded()
-                    && !hmiProbe.isFloatingOverlayActive()) {
-                long sinceStart = nowMs - startServiceAtMs;
-                if (sinceStart >= CIO_BIGTILE_PROMOTE_DELAY_MS && sinceStart <= CIO_BIGTILE_PROMOTE_MAX_MS) {
-                    bigTilePromoteSent = true;
-                    cioFallbackSent = true;
-                    ProbeLog.log("[NATIVE59] [16,59] initial connect stuck in BIGTILE (vs=2 rect=("
-                        + hmiProbe.getCrop59X() + "," + hmiProbe.getCrop59Y() + ","
-                        + hmiProbe.getCrop59W() + "x" + hmiProbe.getCrop59H()
-                        + ") stage=" + hmiProbe.getStageViewName()
-                        + ") -> one-shot CIO ShowContent promote to fullscreen");
-                    dispatchForegroundCarlifeContext();
-                }
             }
 
             // Fuse 3: 6500ms [16, 59] handshake timeout fuse
@@ -669,7 +642,6 @@ final class CarlifeNativeHost {
             startServiceAtMs = 0L;
             modeChangeSent = false;
             cioFallbackSent = false;
-            bigTilePromoteSent = false;
             setModeVideoGranted = false;
             setModeCount = 0;
             currentScreenOwner = RESOURCEOWNER_MAINUNIT;
@@ -702,6 +674,7 @@ final class CarlifeNativeHost {
 
             spiNotifListener = HmiReflect.findNotificationListener(dsiProxy, hmiCl, SPI_SVC_CLS, clsSpiLsn);
             active = true;
+            if (hmiProbe != null) hmiProbe.setVirtualHiCarActive(true);
             display59Confirmed = false;
             activatedAtMs = nowMs;
             stateText = "activating";
@@ -741,6 +714,7 @@ final class CarlifeNativeHost {
         boolean wasActive = active;
         boolean keepPassiveLsn = "yield_real_carplay".equals(reason);
         active = false;
+        if (hmiProbe != null) hmiProbe.setVirtualHiCarActive(false);
         display59Confirmed = false;
         activatedAtMs = 0L;
         startServiceAtMs = 0L;
@@ -754,7 +728,6 @@ final class CarlifeNativeHost {
         currentScreenOwner = RESOURCEOWNER_MAINUNIT;
         modeChangeSent = false;
         cioFallbackSent = false;
-        bigTilePromoteSent = false;
 
         try {
             if (wasActive && spiNotifListener != null) {
@@ -2085,7 +2058,6 @@ final class CarlifeNativeHost {
             startServiceAtMs = resolveClockMs();
             modeChangeSent = false;
             cioFallbackSent = false;
-            bigTilePromoteSent = false;
             if (!display59Confirmed) stateText = "service_started";
 
             ProbeLog.log("[NATIVE59] startService received -> pushing STARTED(2) + streamParams + videoAvailable(true)");

@@ -3454,24 +3454,85 @@ public final class HicarBridgeTest {
                 && filter.evaluateMode(t0 + 700L) == TouchZoneFilter.MODE_INTERCEPT,
                 "removing hicar_bigtile_passthrough restores BigTile INTERCEPT");
 
-            // 3. One-shot CIO BigTile->Fullscreen promote fires only inside [1200..8000]ms window
-            host.poll(t0 + 800L, false); // sinceStart=800ms < 1200ms -> not yet
-            check(!host.isBigTilePromoteSent(),
-                "BigTile CIO promote waits for CIO_BIGTILE_PROMOTE_DELAY_MS");
-            host.poll(t0 + 1500L, false); // sinceStart=1500ms -> fires once!
-            check(host.isBigTilePromoteSent() && host.isCioFallbackSent(),
-                "BigTile CIO promote fires once after settle delay during initial connect");
+            // 3. setCropping(0, 59) normalization (Issue #1/#3 centered small + Issue #4 shifted full)
+            // 3a. Must NOT touch OEM CarPlay/ICCOA when virtualHiCarActive=false
+            Object[] centeredArgs = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1276), new Integer(570),
+                new Integer(423), new Integer(173), new Integer(1276), new Integer(570)
+            };
+            check(!hmiProbe.maybeFixSetCropping59Args(centeredArgs),
+                "crop fix MUST NOT touch setCropping when virtualHiCarActive=false");
+            check(((Integer) centeredArgs[6]).intValue() == 423
+                && ((Integer) centeredArgs[8]).intValue() == 1276,
+                "inactive crop fix leaves args unchanged");
 
-            // Fresh activation past 8000ms window must NOT hijack user back from BigTile
-            Field fProm = CarlifeNativeHost.class.getDeclaredField("bigTilePromoteSent");
-            fProm.setAccessible(true);
-            fProm.setBoolean(host, false);
-            Field fCio = CarlifeNativeHost.class.getDeclaredField("cioFallbackSent");
-            fCio.setAccessible(true);
-            fCio.setBoolean(host, false);
-            host.poll(t0 + 11000L, false); // sinceStart=11000ms > 8000ms
-            check(!host.isBigTilePromoteSent(),
-                "BigTile CIO promote does NOT fire after initial 8s connect window");
+            // 3b. Active virtual HiCar normalizes Issue #1/#3 (423,173,1276x570) + clipped src
+            hmiProbe.setVirtualHiCarActive(true);
+            check(hmiProbe.maybeFixSetCropping59Args(centeredArgs),
+                "centered small (423,173,1276x570) MUST be corrected while virtualHiCarActive=true");
+            check(((Integer) centeredArgs[2]).intValue() == 0
+                && ((Integer) centeredArgs[3]).intValue() == 0
+                && ((Integer) centeredArgs[4]).intValue() == 1672
+                && ((Integer) centeredArgs[5]).intValue() == 748,
+                "clipped src=(0,0,1276x570) expanded to (0,0,1672x748)");
+            check(((Integer) centeredArgs[6]).intValue() == 240
+                && ((Integer) centeredArgs[7]).intValue() == 80
+                && ((Integer) centeredArgs[8]).intValue() == 1672
+                && ((Integer) centeredArgs[9]).intValue() == 748,
+                "dst normalized to standard fullscreen (240,80,1672x748)");
+            hmiProbe.handleSetCropping59(
+                ((Integer) centeredArgs[6]).intValue(),
+                ((Integer) centeredArgs[7]).intValue(),
+                ((Integer) centeredArgs[8]).intValue(),
+                ((Integer) centeredArgs[9]).intValue(), t0 + 800L);
+            check(hmiProbe.getViewState59() == UdpTouchForwarder.VIEW_STATE_FULLSCREEN,
+                "normalized (240,80,1672x748) classifies as VIEW_STATE_FULLSCREEN");
+
+            // 3c. Issue #4 shifted fullscreen (395,80,1525x720) -> (240,80,1672x748)
+            Object[] shiftedArgs = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(395), new Integer(80), new Integer(1525), new Integer(720)
+            };
+            check(hmiProbe.maybeFixSetCropping59Args(shiftedArgs),
+                "Issue #4 shifted fullscreen (395,80,1525x720) MUST be corrected");
+            check(((Integer) shiftedArgs[6]).intValue() == 240
+                && ((Integer) shiftedArgs[7]).intValue() == 80
+                && ((Integer) shiftedArgs[8]).intValue() == 1672
+                && ((Integer) shiftedArgs[9]).intValue() == 748,
+                "Issue #4 dst normalized to (240,80,1672x748)");
+
+            // 3d. Issue #2 normal fullscreen (240,84,1680x751) MUST NOT be altered
+            Object[] normalArgs = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(240), new Integer(84), new Integer(1680), new Integer(751)
+            };
+            check(!hmiProbe.maybeFixSetCropping59Args(normalArgs),
+                "Issue #2 normal fullscreen (240,84,1680x751) MUST be left untouched");
+
+            // 3e. Tiny thumbnail/widget (e.g. 640x360) MUST NOT be altered
+            Object[] tinyArgs = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(640), new Integer(360),
+                new Integer(100), new Integer(100), new Integer(640), new Integer(360)
+            };
+            check(!hmiProbe.maybeFixSetCropping59Args(tinyArgs),
+                "small thumbnail (640x360) MUST be left untouched");
+
+            // 3f. Escape hatch (/tmp/hicar_no_crop_fix) disables normalization cleanly
+            File flagNoCrop = new File(td, "hicar_no_crop_fix");
+            writeText(flagNoCrop, "1\n");
+            Object[] optOutArgs = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1276), new Integer(570),
+                new Integer(423), new Integer(173), new Integer(1276), new Integer(570)
+            };
+            check(!hmiProbe.isCropFixEnabled() && !hmiProbe.maybeFixSetCropping59Args(optOutArgs),
+                "hicar_no_crop_fix disables setCropping normalization");
+            flagNoCrop.delete();
+            check(hmiProbe.isCropFixEnabled(), "removing hicar_no_crop_fix re-enables normalization");
 
             hmiProbe.stop();
             udp.close();

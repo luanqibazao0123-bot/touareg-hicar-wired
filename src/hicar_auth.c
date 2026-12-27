@@ -925,6 +925,8 @@ struct hicar_auth {
     bool                   has_session_key;
     bool                   was_sts;
     uint16_t               last_hc_error;
+    int                    last_hc_auth_form;
+    char                   last_hc_root_keys[96];
 
     /* Built-in Business 19 TCP server */
     auth_sock_t            listen_fd;
@@ -1680,17 +1682,19 @@ static int handle_sts_m17(hicar_auth_t *auth, const cJSON *payload,
     {
         int self_verify = ed25519_seed_verify(car_sig, car_digest, sizeof(car_digest),
                                               self_ident->pub_key);
-        char sig_fp[17], m17_keys[192];
+        char sig_fp[17], digest_fp[17], m17_keys[192];
         const char *m17_vc = "", *m17_vm = "";
         auth_pubkey_fp_hex(car_sig, sig_fp);
+        bytes_to_hex_upper(car_digest, 8u, digest_fp);
         auth_format_json_keys(payload, m17_keys, sizeof(m17_keys));
         auth_extract_ver_pair(payload, &m17_vc, &m17_vm);
         const char *klen_t = auth_json_item_type(cJSON_GetObjectItemCaseSensitive(payload, "keyLength"));
         const char *put_t  = auth_json_item_type(cJSON_GetObjectItemCaseSensitive(payload, "peerUserType"));
         HICAR_LOGI(TAG,
-                   "STS M17 schema: selfVerify=%d carSigFp=%.8s op=%d ver=%s/%s "
-                   "keyLenType=%s peerUtType=%s stHex='%.32s' keys=[%s]",
-                   self_verify, sig_fp, op, m17_vc, m17_vm, klen_t, put_t, m17_st_hex, m17_keys);
+                   "STS M17 schema: selfVerify=%d carSigFp=%.8s digestFp=%.8s authForm=%d op=%d ver=%s/%s "
+                   "keyLenType=%s peerUtType=%s stHex='%.32s' rootKeys=[%s] keys=[%s]",
+                   self_verify, sig_fp, digest_fp, auth->last_hc_auth_form, op, m17_vc, m17_vm,
+                   klen_t, put_t, m17_st_hex, auth->last_hc_root_keys, m17_keys);
         if (self_verify != 1) {
             HICAR_LOGE(TAG, "STS M17 CRITICAL: local Ed25519 self-verify FAILED on car_sig!");
         }
@@ -1858,6 +1862,9 @@ int hicar_auth_process_hichain_msg(hicar_auth_t *auth,
         cJSON_Delete(root);
         return auth_fail_with_err(auth, HICHAIN_ERR_UNKNOWN_MSG, out_json, out_cap, out_hc_result);
     }
+    auth->last_hc_auth_form = -1;
+    (void)json_get_int_flex(root, "authForm", &auth->last_hc_auth_form);
+    auth_format_json_keys(root, auth->last_hc_root_keys, sizeof(auth->last_hc_root_keys));
 
     const cJSON *payload = cJSON_GetObjectItemCaseSensitive(root, "payload");
     if (!cJSON_IsObject(payload)) {
@@ -2364,6 +2371,8 @@ void hicar_auth_reset_session(hicar_auth_t *auth) {
     auth->has_session_key   = false;
     auth->was_sts           = false;
     auth->last_hc_error     = 0u;
+    auth->last_hc_auth_form = -1;
+    auth->last_hc_root_keys[0] = '\0';
 }
 
 void hicar_auth_set_rng(hicar_auth_t *auth, hicar_auth_rng_fn rng_fn, void *rng_user) {
