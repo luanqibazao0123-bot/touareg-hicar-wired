@@ -3376,6 +3376,111 @@ public final class HicarBridgeTest {
         }
     }
 
+    private static void testIssue3BigTileInteractiveAndPromote() throws Throwable {
+        File td = makeTempDir("issue3_bigtile");
+        DatagramSocket rx = new DatagramSocket(0);
+        rx.setSoTimeout(300);
+        try {
+            int port = rx.getLocalPort();
+            writeText(new File(td, "hicar_udp_port"), Integer.toString(port));
+            writeText(new File(td, "hicar_probe_intercept"), "1\n");
+            writeText(new File(td, "hicar_native59_enable"), "1\n");
+
+            ProbeLog.setPathsForTest(new File(td, "probe.log").getPath(), new File(td, "probe.state").getPath());
+            TouchZoneFilter filter = new TouchZoneFilter(td.getPath());
+            UdpTouchForwarder udp = new UdpTouchForwarder(td.getPath());
+            udp.setPortForTest(port);
+            HmiViewProbe hmiProbe = new HmiViewProbe(null, td.getPath(), 0L);
+            CarlifeNativeHost host = new CarlifeNativeHost(null, hmiProbe, udp, td.getPath());
+            TouchProbeManager mgr = new TouchProbeManager(
+                null, filter, udp, hmiProbe, host, null, null, td.getPath(), 0L, 50L);
+
+            Field fAct = CarlifeNativeHost.class.getDeclaredField("active");
+            fAct.setAccessible(true);
+            fAct.setBoolean(host, true);
+            Field fConf = CarlifeNativeHost.class.getDeclaredField("display59Confirmed");
+            fConf.setAccessible(true);
+            fConf.setBoolean(host, true);
+            Field fGranted = CarlifeNativeHost.class.getDeclaredField("setModeVideoGranted");
+            fGranted.setAccessible(true);
+            fGranted.setBoolean(host, true);
+            Field fStartSvc = CarlifeNativeHost.class.getDeclaredField("startServiceReceived");
+            fStartSvc.setAccessible(true);
+            fStartSvc.setBoolean(host, true);
+            long t0 = System.currentTimeMillis();
+            Field fStartAt = CarlifeNativeHost.class.getDeclaredField("startServiceAtMs");
+            fStartAt.setAccessible(true);
+            fStartAt.setLong(host, t0);
+
+            // Simulate P2878 Cm_429C BigTile crop (423,173,1276x570, viewState=2)
+            hmiProbe.handleSetCropping59(423, 173, 1276, 570, t0);
+            hmiProbe.handleShowDisplayables(new int[] { 16, 59 });
+            check(hmiProbe.getViewState59() == UdpTouchForwarder.VIEW_STATE_BIGTILE,
+                "423,173,1276x570 MUST classify as VIEW_STATE_BIGTILE");
+
+            // 1. Default (NO hicar_bigtile_passthrough flag): BigTile MUST be interactive (not blocked!)
+            mgr.pollRuntimeSwitches(t0 + 500L);
+            check(!filter.isOverlaySuspended(),
+                "default BigTile MUST NOT be suspended by bigtile_passthrough");
+            check(filter.evaluateMode(t0 + 500L) == TouchZoneFilter.MODE_INTERCEPT,
+                "default BigTile with intercept flag MUST enter MODE_INTERCEPT (blockedBy="
+                + filter.describeBlockReason(t0 + 500L) + ")");
+            TouchZoneFilter.Decision inDec = filter.decide(
+                TouchZoneFilter.GESTURE_TAP, 0, 800, 400, t0 + 510L);
+            check(inDec.swallow && inDec.inZone && inDec.relX == 377 && inDec.relY == 227,
+                "BigTile tap inside (423,173,1276x570) swallowed with mapped rel=(377,227)");
+            TouchZoneFilter.Decision outDec = filter.decide(
+                TouchZoneFilter.GESTURE_TAP, 0, 100, 400, t0 + 520L);
+            check(!outDec.swallow && !outDec.inZone,
+                "BigTile tap outside crop rect passes through to OEM");
+            TouchZoneFilter.Decision barDec = filter.decide(
+                TouchZoneFilter.GESTURE_TAP, 0, 800, 900, t0 + 530L);
+            check(!barDec.swallow,
+                "bottom climate bar y>=830 ALWAYS passes through in BigTile");
+
+            // 2. Escape hatch (/tmp/hicar_bigtile_passthrough) reverts to passthrough OBS mode
+            File flagPass = new File(td, "hicar_bigtile_passthrough");
+            writeText(flagPass, "1\n");
+            mgr.pollRuntimeSwitches(t0 + 600L);
+            check(filter.isOverlaySuspended() && "bigtile_passthrough".equals(filter.getOverlayReason()),
+                "hicar_bigtile_passthrough flag restores bigtile_passthrough suspension");
+            check(filter.evaluateMode(t0 + 600L) == TouchZoneFilter.MODE_OBSERVE,
+                "hicar_bigtile_passthrough drops mode to OBSERVE");
+
+            // Removing escape hatch restores interactive touch
+            flagPass.delete();
+            mgr.pollRuntimeSwitches(t0 + 700L);
+            check(!filter.isOverlaySuspended()
+                && filter.evaluateMode(t0 + 700L) == TouchZoneFilter.MODE_INTERCEPT,
+                "removing hicar_bigtile_passthrough restores BigTile INTERCEPT");
+
+            // 3. One-shot CIO BigTile->Fullscreen promote fires only inside [1200..8000]ms window
+            host.poll(t0 + 800L, false); // sinceStart=800ms < 1200ms -> not yet
+            check(!host.isBigTilePromoteSent(),
+                "BigTile CIO promote waits for CIO_BIGTILE_PROMOTE_DELAY_MS");
+            host.poll(t0 + 1500L, false); // sinceStart=1500ms -> fires once!
+            check(host.isBigTilePromoteSent() && host.isCioFallbackSent(),
+                "BigTile CIO promote fires once after settle delay during initial connect");
+
+            // Fresh activation past 8000ms window must NOT hijack user back from BigTile
+            Field fProm = CarlifeNativeHost.class.getDeclaredField("bigTilePromoteSent");
+            fProm.setAccessible(true);
+            fProm.setBoolean(host, false);
+            Field fCio = CarlifeNativeHost.class.getDeclaredField("cioFallbackSent");
+            fCio.setAccessible(true);
+            fCio.setBoolean(host, false);
+            host.poll(t0 + 11000L, false); // sinceStart=11000ms > 8000ms
+            check(!host.isBigTilePromoteSent(),
+                "BigTile CIO promote does NOT fire after initial 8s connect window");
+
+            hmiProbe.stop();
+            udp.close();
+        } finally {
+            rx.close();
+            deleteTree(td);
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
         testTouchZoneAndBottomBar();
         testCrossUserEmergencyPanicFallback();
@@ -3403,6 +3508,7 @@ public final class HicarBridgeTest {
         testV20QrCodeEncoderAndSvg();
         testV20WirelessPairingHttpEndpoints();
         testV20ReadOnlyDsiBluetoothWakeupUdp();
+        testIssue3BigTileInteractiveAndPromote();
         System.out.println("ALL HicarBridgeTest CHECKS PASSED (" + passed + " assertions)!");
     }
 }

@@ -882,6 +882,7 @@ struct hicar_auth {
      * Survives hicar_auth_reset_session() and is capped per peer. */
     bool                   sts_code17_repair_enabled;
     bool                   repair_requested;
+    bool                   repair_active_this_session;
     char                   repair_peer_id[HICAR_AUTH_ID_BYTES + 1u];
     uint32_t               repair_attempts;
 
@@ -970,6 +971,49 @@ static void auth_pubkey_fp_hex(const uint8_t pub32[32], char out_hex17[17]) {
     }
 }
 
+/* Format JSON object key names only (never values) for privacy-safe wire diagnostics. */
+static void auth_format_json_keys(const cJSON *obj, char *out, size_t cap) {
+    if (!out || cap == 0u) return;
+    out[0] = '\0';
+    if (!obj || !cJSON_IsObject(obj)) return;
+    size_t pos = 0u;
+    const cJSON *it = obj->child;
+    while (it && pos + 1u < cap) {
+        const char *k = it->string ? it->string : "?";
+        int n = snprintf(out + pos, cap - pos, "%s%s", (pos > 0u) ? "," : "", k);
+        if (n <= 0) break;
+        size_t adv = (size_t)n;
+        if (adv >= cap - pos) {
+            pos = cap - 1u;
+            break;
+        }
+        pos += adv;
+        it = it->next;
+    }
+    out[pos] = '\0';
+}
+
+static const char *auth_json_item_type(const cJSON *it) {
+    if (!it) return "none";
+    if (cJSON_IsString(it)) return "str";
+    if (cJSON_IsNumber(it)) return "num";
+    if (cJSON_IsBool(it)) return "bool";
+    if (cJSON_IsObject(it)) return "obj";
+    if (cJSON_IsArray(it)) return "arr";
+    return "other";
+}
+
+static void auth_extract_ver_pair(const cJSON *payload, const char **out_cur, const char **out_min) {
+    if (out_cur) *out_cur = "";
+    if (out_min) *out_min = "";
+    const cJSON *ver = cJSON_GetObjectItemCaseSensitive(payload, "version");
+    if (!cJSON_IsObject(ver)) return;
+    const cJSON *cur = cJSON_GetObjectItemCaseSensitive(ver, "currentVersion");
+    const cJSON *min = cJSON_GetObjectItemCaseSensitive(ver, "minVersion");
+    if (out_cur && cJSON_IsString(cur) && cur->valuestring) *out_cur = cur->valuestring;
+    if (out_min && cJSON_IsString(min) && min->valuestring) *out_min = min->valuestring;
+}
+
 /* Parse pkgName + hex-encoded serviceType from a HiChain payload and compute
  * serviceId = SHA-256(pkgName || serviceType) for privacy-safe diagnostics
  * without altering any wire bytes or trust store contents. */
@@ -1018,24 +1062,26 @@ static int handle_pake_m1(hicar_auth_t *auth, const cJSON *payload,
     }
 
     /* Privacy-safe diagnostic: log whether PAKE M1 carries pkgName/serviceType
-     * without changing any wire bytes or trust store keys. */
+     * and wire field schema without changing any wire bytes or trust store keys. */
     {
         uint8_t m1_sid[32];
         const char *m1_pkg = "";
         const char *m1_st_hex = "";
-        char m1_st_ascii[64];
-        char def_sid_hex[65];
+        const char *m1_vc = "", *m1_vm = "";
+        char m1_st_ascii[64], m1_keys[160], def_sid_hex[65];
+        auth_format_json_keys(payload, m1_keys, sizeof(m1_keys));
+        auth_extract_ver_pair(payload, &m1_vc, &m1_vm);
         bytes_to_hex_upper(auth->default_service_id, 32u, def_sid_hex);
         if (auth_parse_service_id(payload, m1_sid, &m1_pkg, &m1_st_hex,
                                   m1_st_ascii, sizeof(m1_st_ascii))) {
             char m1_sid_hex[65];
             bytes_to_hex_upper(m1_sid, 32u, m1_sid_hex);
-            HICAR_LOGI(TAG, "PAKE M1: hasSid=1 pkg='%s' st='%s' pakeSid=%.16s... defSid=%.16s... match=%d",
-                       m1_pkg, m1_st_ascii, m1_sid_hex, def_sid_hex,
+            HICAR_LOGI(TAG, "PAKE M1: hasSid=1 pkg='%s' st='%s' ver=%s/%s keys=[%s] pakeSid=%.16s... defSid=%.16s... match=%d",
+                       m1_pkg, m1_st_ascii, m1_vc, m1_vm, m1_keys, m1_sid_hex, def_sid_hex,
                        memcmp(m1_sid, auth->default_service_id, 32u) == 0 ? 1 : 0);
         } else {
-            HICAR_LOGI(TAG, "PAKE M1: hasSid=0 pkg='%s' stHex='%.32s' defSid=%.16s...",
-                       m1_pkg, m1_st_hex, def_sid_hex);
+            HICAR_LOGI(TAG, "PAKE M1: hasSid=0 pkg='%s' stHex='%.32s' ver=%s/%s keys=[%s] defSid=%.16s...",
+                       m1_pkg, m1_st_hex, m1_vc, m1_vm, m1_keys, def_sid_hex);
         }
     }
 
@@ -1628,6 +1674,36 @@ static int handle_sts_m17(hicar_auth_t *auth, const cJSON *payload,
         return auth_fail_with_err(auth, HICHAIN_ERR_BUILD_OBJECT, out_json, out_cap, out_res);
     }
 
+    /* Privacy-safe local self-verification & incoming schema check (zero wire impact):
+     * proves whether QNX ARMv7 Ed25519 signature verifies cleanly against stored pub_key
+     * and exposes any HarmonyOS 7.0 / HiCar 15.2.x M17 extra keys or field types. */
+    {
+        int self_verify = ed25519_seed_verify(car_sig, car_digest, sizeof(car_digest),
+                                              self_ident->pub_key);
+        char sig_fp[17], m17_keys[192];
+        const char *m17_vc = "", *m17_vm = "";
+        auth_pubkey_fp_hex(car_sig, sig_fp);
+        auth_format_json_keys(payload, m17_keys, sizeof(m17_keys));
+        auth_extract_ver_pair(payload, &m17_vc, &m17_vm);
+        const char *klen_t = auth_json_item_type(cJSON_GetObjectItemCaseSensitive(payload, "keyLength"));
+        const char *put_t  = auth_json_item_type(cJSON_GetObjectItemCaseSensitive(payload, "peerUserType"));
+        HICAR_LOGI(TAG,
+                   "STS M17 schema: selfVerify=%d carSigFp=%.8s op=%d ver=%s/%s "
+                   "keyLenType=%s peerUtType=%s stHex='%.32s' keys=[%s]",
+                   self_verify, sig_fp, op, m17_vc, m17_vm, klen_t, put_t, m17_st_hex, m17_keys);
+        if (self_verify != 1) {
+            HICAR_LOGE(TAG, "STS M17 CRITICAL: local Ed25519 self-verify FAILED on car_sig!");
+        }
+        if (auth->repair_active_this_session) {
+            HICAR_LOGW(TAG,
+                       "STS M17 arrived AFTER forced has_pin=true + pin_code (attempt %u/%u): "
+                       "phone ignored repair request and insists on STS (peer='%.16s...')",
+                       (unsigned)auth->repair_attempts,
+                       (unsigned)HICAR_STS_CODE17_REPAIR_MAX_ATTEMPTS,
+                       auth->peer_id);
+        }
+    }
+
     /* RNG draw #3: authDataNonce(12) */
     uint8_t ad_nonce[12], auth_data[92];
     size_t auth_data_len = 0u;
@@ -1894,11 +1970,16 @@ static int handle_outer_oper1(hicar_auth_t *auth, const cJSON *env) {
         auth->phone_hicar_major = hicar_auth_parse_hicar_major(j_ver->valuestring);
     }
 
+    char env_keys[160], inner_keys[160];
+    auth_format_json_keys(env, env_keys, sizeof(env_keys));
+    auth_format_json_keys(inner, inner_keys, sizeof(inner_keys));
     const cJSON *j_devid = cJSON_GetObjectItemCaseSensitive(inner, "deviceId");
     bool has_pin = false;
     bool usb_conn = auth->wireless_mode ? false : auth->cfg.usb_connection;
     (void)json_get_bool_flex(inner, "has_pin", &has_pin);
     (void)json_get_bool_flex(inner, "usb_connection", &usb_conn);
+    bool raw_has_pin = has_pin;
+    bool raw_usb_conn = usb_conn;
 
     char incoming_peer_id[HICAR_AUTH_ID_BYTES + 1u];
     incoming_peer_id[0] = '\0';
@@ -1995,6 +2076,7 @@ static int handle_outer_oper1(hicar_auth_t *auth, const cJSON *env) {
                     auth->repair_requested = false;
                 } else {
                     auth->repair_attempts++;
+                    auth->repair_active_this_session = true;
                     HICAR_LOGW(TAG, "Forcing PAKE re-pair (%u/%u) for peer='%.16s...' after STS code=17 "
                                     "(answering has_pin=true + pin_code)",
                                (unsigned)auth->repair_attempts,
@@ -2003,6 +2085,7 @@ static int handle_outer_oper1(hicar_auth_t *auth, const cJSON *env) {
                     has_pin = true;
                 }
             } else {
+                auth->repair_active_this_session = true;
                 has_pin = true;
             }
         }
@@ -2033,13 +2116,16 @@ static int handle_outer_oper1(hicar_auth_t *auth, const cJSON *env) {
         }
     }
 
-    HICAR_LOGI(TAG, "oper_type=1 #%u (%s): peerId='%.16s...' version='%s'(major=%d) has_pin=%d usb=%d",
+    HICAR_LOGI(TAG, "oper_type=1 #%u (%s): peerId='%.16s...' version='%s'(major=%d) has_pin=%d(raw=%d) usb=%d(raw=%d) forcedRepair=%d envKeys=[%s] innerKeys=[%s]",
                (unsigned)auth->handshake_count,
                auth->wireless_mode ? (auth->active_reconnect ? "wireless-reconnect" : "wireless") : "wired",
                auth->peer_id,
                auth->phone_version[0] ? auth->phone_version : "none",
                auth->phone_hicar_major,
-               auth->peer_has_pin ? 1 : 0, auth->peer_usb_conn ? 1 : 0);
+               auth->peer_has_pin ? 1 : 0, raw_has_pin ? 1 : 0,
+               auth->peer_usb_conn ? 1 : 0, raw_usb_conn ? 1 : 0,
+               auth->repair_active_this_session ? 1 : 0,
+               env_keys, inner_keys);
 
     /* Build inner data compact JSON (Spec Section 3.2.2) */
     cJSON *resp_inner = cJSON_CreateObject();
@@ -2249,6 +2335,7 @@ void hicar_auth_reset_session(hicar_auth_t *auth) {
     hicar_json_framer_reset(&auth->framer);
     auth->state             = HICAR_AUTH_STATE_IDLE;
     auth->seen_oper3        = false;
+    auth->repair_active_this_session = false;
     auth->handshake_count   = 0u;
     auth->peer_has_pin      = false;
     auth->peer_usb_conn     = auth->cfg.usb_connection;
