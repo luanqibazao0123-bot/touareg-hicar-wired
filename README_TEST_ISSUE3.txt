@@ -1,40 +1,37 @@
-Issue #3 & #1 combined temporary test package (v2.0.12-issue3-r5). Not a formal release. Do not merge into main.
-Base: test/issue3 (e4706d0, v2.0.12-issue3-r4).
+Issue #3 & #1 combined EXPERIMENTAL temporary test package (v2.0.12-issue3-r6). Not a formal release. Do not merge into main.
+Base: test/issue3 (4c8e2d4, v2.0.12-issue3-r5).
 
-Changes in v2.0.12-issue3-r5:
-  1. Reconnect fullscreen [59,16] persistence fix (VWHicarBridge.jar):
-     - Root cause proven by r4 logs (hicar_logs_20261227_04.zip):
-       * Connection #1 (+150.853s) received setCropping(0,59) dst=(423,173,1276x570),
-         armed centeredCropPromoted=true, promoted showDisplayables(0,[16,59]) -> [59,16],
-         and reasserted [59,16] + (240,80,1672x748). Real-car test confirmed TRUE FULLSCREEN!
-       * On disconnect #1 (+524.691s), setVirtualHiCarActive(false) restored [16,59] AND
-         cleared centeredCropPromoted=false.
-       * On Connection #2 (+702.385s) and #3 (+793.894s), VW HMI's CachingDisplayManager
-         cached displayable 59's crop from Connection #1 and SKIPPED calling setCropping(0,59),
-         calling only showDisplayables(0,[16,59]). Because centeredCropPromoted had been wiped,
-         r4 did NOT promote [16,59] -> [59,16] while displaymanager kept dst=(240,80,1672x748),
-         reproducing the r3 4-side peephole clip!
-     - Fix:
-       * Added sticky per-boot unitHasCenteredCarlifeBox (and saved rawCenteredDstX/Y/W/H),
-         cleared ONLY if a real non-centered fullscreen setCropping arrives (never cleared on
-         session disconnect).
-       * On every reconnect (setVirtualHiCarActive(true)), re-arms centeredCropPromoted=true
-         automatically so showDisplayables(0,[16,59]) promotes -> [59,16] even when HMI skips
-         setCropping(0,59), followed by 80ms reassert of [59,16] + (240,80,1672x748).
-       * If /tmp/hicar_no_dm_front or /tmp/hicar_no_crop_fix is enabled after first connect,
-         restores [16,59] AND raw centered dst (423,173,1276x570) so it never stays stuck in r3 clip.
-       * Added unit_centered_carlife_box to hicar_touch_probe.state.
-       * Preserves instant 0ms overlay/popup/climate/RVC/power-off yield back to [16,59],
-         and keeps #2 / #4 fullscreen cars strictly on OEM [16,59] Z-order.
-  2. Unchanged / honest status on open items (touareg_hicard bumped to v2.0.12-issue3-r5):
-     - Wired STS code=17 (HarmonyOS 7.0 / HiCar 15.2.0.255): still returns code=17 and ignores
-       forced has_pin=true + pin_code while the phone retains its old record. No deviceId rotation
-       or trust.json wipe applied.
-     - Call audio / mic1 observation from r4 logs (not modified in r5; needs dedicated capture
-       route diagnostics): on conn #1 during calls mic1 SETUP returned ephemeral server_port and
-       no TCP client connected (while call_rx=344 arrived on MPL8 conn=167 with tel=0); on conn
-       #2/#3 mic1 connected on port 7202 and opened /dev/snd/MIC6 but logged peak=0 on every block.
-       Also hfp_yield(session) disconnects OEM BT HFP during active projection.
+EXPERIMENTAL CHANGE in v2.0.12-issue3-r6 (user-approved):
+  - Wired STS code=17 identity rotation + targeted trust prune:
+    * Trigger is conservative: ONLY in wired mode, ONLY AFTER the phone ignores r5's
+      forced has_pin=true + pin_code re-pair response AND returns 0x8080 inform_error
+      code=17 again while waiting for STS M18. Never fires on the first code=17 or
+      in wireless mode.
+    * Action:
+      1. Saves a one-time backup of trust.json to trust.json.bak_code17 (if not present).
+      2. Prunes ONLY the failing peer's record and the old self identity record from
+         trust.json (leaves other paired phones untouched) and saves atomically.
+      3. Rotates to a fresh locally-administered unicast BT MAC (02:xx:xx:xx:xx:xx,
+         avoiding 00:00:00:00:00:00 / 02:00:00:00:00:00 / current MAC) and derives a
+         new HiCar deviceId, persisted separately in /mnt/persist_new/vw_hicar/code17_rotated_id
+         (never overwrites user identity.conf).
+      4. Pushes the new identity into usb_ncm (carInfo rebuilt dynamically before each
+         send), dmsdp, nearby, and auth engines, and tears down the failed session so
+         the next reconnect presents the new identity as a fresh head unit.
+    * Safeguards & escape valve:
+      - Capped at 3 rotations per boot for the same peer with a 20s cooldown.
+      - Resets counters and logs "[EXP-R6] code=17 identity rotation RECOVERED" upon
+        successful reconnect.
+      - Disable immediately (without reflashing) via: touch /tmp/hicar_no_code17_id_rotate
+      - Reflashing r5 ignores code17_rotated_id and automatically reverts to base identity.
+  - Known risks:
+    * EXPERIMENTAL: may accumulate duplicate car entries on the phone or disturb first-time
+      pairing / other phones if triggered repeatedly. NOT yet verified on a real vehicle.
+
+Retained from v2.0.12-issue3-r5:
+  - Sticky unitHasCenteredCarlifeBox reconnect fullscreen [59,16] fix in VWHicarBridge.jar
+    (confirmed fixed on real car in Issue #3 comment 8141263098).
+  - Unchanged: call audio / mic1 observation (not modified in r6).
 
 Notes:
   - Does NOT bundle skin_pack/icon_on_mirrorlink (App-Connect HiCar icon is a separate skin patch).

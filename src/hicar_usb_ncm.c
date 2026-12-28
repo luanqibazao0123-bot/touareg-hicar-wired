@@ -168,6 +168,27 @@ int hicar_identity_parse_mac(const char *str, uint8_t out_mac[6]) {
     return parse_hex_exact(clean, out_mac, 6u);
 }
 
+int hicar_identity_generate_rotated_bt_mac(const uint8_t cur_mac[6],
+                                           const uint8_t rand_bytes[6],
+                                           uint8_t out_mac[6]) {
+    if (!rand_bytes || !out_mac) {
+        return HICAR_ERR_INVAL;
+    }
+    static const uint8_t k_zero[6] = { 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u };
+    out_mac[0] = (uint8_t)((rand_bytes[0] & 0xFCu) | 0x02u); /* LAA unicast */
+    memcpy(&out_mac[1], &rand_bytes[1], 5u);
+    if (memcmp(out_mac, k_zero, 6u) == 0 || memcmp(out_mac, k_fallback_bt_mac, 6u) == 0) {
+        out_mac[5] = 0x5Au;
+    }
+    if (cur_mac && memcmp(out_mac, cur_mac, 6u) == 0) {
+        out_mac[5] ^= 0x5Au;
+        if (memcmp(out_mac, k_fallback_bt_mac, 6u) == 0) {
+            out_mac[4] ^= 0xA5u;
+        }
+    }
+    return HICAR_OK;
+}
+
 int hicar_identity_init(hicar_identity_t *id,
                         const char *model_id_hex,
                         const uint8_t bt_mac[6],
@@ -1773,10 +1794,18 @@ static void *qnx_ncm_worker_fn(void *arg) {
 
         struct usbd_connection *conn = ctx->conn;
         bool already_sent = ctx->carinfo_sent_this_plug;
+        hicar_identity_t cur_id = ctx->cfg.identity;
         ncm_mutex_unlock(&ctx->lock);
 
         if (!conn) {
             continue;
+        }
+        if (!already_sent) {
+            if (hicar_carinfo_build(&cur_id, carinfo) != HICAR_OK) {
+                HICAR_LOGE(TAG, "Failed to rebuild 91B carInfo in worker (deviceId=%.16s...)",
+                           cur_id.device_id_hex);
+                continue;
+            }
         }
 
         /* Probe descriptors and either detect CDC-NCM or send 91B carInfo */
@@ -2133,6 +2162,16 @@ void hicar_usb_ncm_get_stats(const hicar_usb_ncm_t *ctx, hicar_usb_ncm_stats_t *
 const hicar_identity_t *hicar_usb_ncm_get_identity(const hicar_usb_ncm_t *ctx) {
     if (!ctx) return NULL;
     return &ctx->cfg.identity;
+}
+
+int hicar_usb_ncm_set_identity(hicar_usb_ncm_t *ctx, const hicar_identity_t *id) {
+    if (!ctx || !id || id->device_id_hex[0] == '\0') {
+        return HICAR_ERR_INVAL;
+    }
+    ncm_mutex_lock(&ctx->lock);
+    ctx->cfg.identity = *id;
+    ncm_mutex_unlock(&ctx->lock);
+    return HICAR_OK;
 }
 
 /* ============================================================================

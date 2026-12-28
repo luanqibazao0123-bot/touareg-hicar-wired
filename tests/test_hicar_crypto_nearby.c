@@ -829,6 +829,86 @@ static void test_json_framer_and_oper1(void) {
                    out_sfx, sizeof(out_sfx), &res2) == HICAR_OK);
         assert(res1 == HICHAIN_RES_PROCESSING && res2 == HICHAIN_RES_PROCESSING);
         assert(strcmp(out_plain, out_sfx) == 0);
+
+        /* Experimental Issue #3 r6: identity rotation MAC helper, trust prune, and state machine */
+        {
+            const uint8_t cur_dummy[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x00 };
+            const uint8_t r_zero[6]    = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+            const uint8_t r_same[6]    = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x00 };
+            const uint8_t r_norm[6]    = { 0xF3, 0x12, 0x34, 0x56, 0x78, 0x9A };
+            uint8_t out_m[6];
+            assert(hicar_identity_generate_rotated_bt_mac(cur_dummy, r_zero, out_m) == HICAR_OK);
+            assert((out_m[0] & 0x03u) == 0x02u && memcmp(out_m, cur_dummy, 6u) != 0);
+            assert(hicar_identity_generate_rotated_bt_mac(cur_dummy, r_same, out_m) == HICAR_OK);
+            assert((out_m[0] & 0x03u) == 0x02u && memcmp(out_m, cur_dummy, 6u) != 0);
+            assert(hicar_identity_generate_rotated_bt_mac(cur_dummy, r_norm, out_m) == HICAR_OK);
+            assert(out_m[0] == 0xF2u && out_m[5] == 0x9Au);
+            hicar_identity_t id_old, id_new;
+            assert(hicar_identity_init(&id_old, "00040A04", cur_dummy, "192.168.66.150", 7200u) == HICAR_OK);
+            assert(hicar_identity_init(&id_new, "00040A04", out_m, "192.168.66.150", 7200u) == HICAR_OK);
+            assert(strcmp(id_old.device_id_hex, id_new.device_id_hex) != 0);
+
+            /* Targeted trust prune must delete ONLY target peer/identity, keeping peer B */
+            hicar_trust_store_t ts;
+            hicar_trust_store_init(&ts);
+            hicar_trust_identity_t tid_a, tid_b;
+            memset(&tid_a, 0, sizeof(tid_a));
+            memset(&tid_b, 0, sizeof(tid_b));
+            snprintf(tid_a.auth_id, sizeof(tid_a.auth_id), "%s", id_old.device_id_hex);
+            snprintf(tid_b.auth_id, sizeof(tid_b.auth_id), "%s", id_new.device_id_hex);
+            assert(hicar_trust_store_put_identity(&ts, &tid_a) == HICAR_OK);
+            assert(hicar_trust_store_put_identity(&ts, &tid_b) == HICAR_OK);
+            hicar_trust_peer_t tp_a, tp_b;
+            memset(&tp_a, 0, sizeof(tp_a));
+            memset(&tp_b, 0, sizeof(tp_b));
+            snprintf(tp_a.auth_id, sizeof(tp_a.auth_id), "%s", peer_a_id);
+            snprintf(tp_b.auth_id, sizeof(tp_b.auth_id), "%s", "1111111111111111222222222222222233333333333333334444444444444444");
+            assert(hicar_trust_store_put_peer(&ts, &tp_a) == HICAR_OK);
+            assert(hicar_trust_store_put_peer(&ts, &tp_b) == HICAR_OK);
+            assert(hicar_trust_store_remove_peer(&ts, peer_a_id) == 1u);
+            assert(hicar_trust_store_remove_identity(&ts, id_old.device_id_hex) == 1u);
+            assert(ts.peer_count == 1u && strcmp(ts.peers[0].auth_id, tp_b.auth_id) == 0);
+            assert(ts.identity_count == 1u && strcmp(ts.identities[0].auth_id, tid_b.auth_id) == 0);
+
+            /* Rotation request state machine:
+             * 1) Disabled -> never triggers even after ignored forced repair
+             * 2) 1st code=17 (no forced repair yet) -> MUST NOT trigger
+             * 3) 2nd code=17 AFTER forced has_pin=true session -> triggers once with peer A ID
+             * 4) Wireless code=17 -> MUST NOT trigger */
+            char got_peer[HICAR_AUTH_ID_BYTES + 1u];
+            hicar_auth_set_code17_id_rotate(auth, false);
+            assert(!hicar_auth_is_code17_id_rotate_enabled(auth));
+            hicar_auth_reset_session(auth);
+            assert(hicar_auth_set_peer_and_pin(auth, peer_a_id, NULL) == HICAR_OK);
+            assert(hicar_auth_process_hichain_msg(auth, m17_sfx, out4, sizeof(out4), &hc_res4) == HICAR_OK);
+            assert(hicar_auth_process_hichain_msg(auth, err17, out4, sizeof(out4), &hc_res4) == HICAR_OK);
+            assert(!hicar_auth_consume_code17_id_rotate(auth, got_peer, sizeof(got_peer)));
+            hicar_auth_reset_session(auth);
+            assert(hicar_auth_feed_bytes(auth, (const uint8_t *)req_pin_false, strlen(req_pin_false)) == HICAR_OK);
+            assert(hicar_auth_process_hichain_msg(auth, m17_sfx, out4, sizeof(out4), &hc_res4) == HICAR_OK);
+            assert(hicar_auth_process_hichain_msg(auth, err17, out4, sizeof(out4), &hc_res4) == HICAR_OK);
+            assert(!hicar_auth_consume_code17_id_rotate(auth, got_peer, sizeof(got_peer)));
+
+            hicar_auth_set_code17_id_rotate(auth, true);
+            assert(hicar_auth_is_code17_id_rotate_enabled(auth));
+            hicar_auth_set_sts_code17_repair(auth, false);
+            hicar_auth_set_sts_code17_repair(auth, true);
+            /* Attempt 1: initial code=17 -> arms forced repair, MUST NOT trigger rotation */
+            hicar_auth_reset_session(auth);
+            assert(hicar_auth_set_peer_and_pin(auth, peer_a_id, NULL) == HICAR_OK);
+            assert(hicar_auth_process_hichain_msg(auth, m17_sfx, out4, sizeof(out4), &hc_res4) == HICAR_OK);
+            assert(hicar_auth_process_hichain_msg(auth, err17, out4, sizeof(out4), &hc_res4) == HICAR_OK);
+            assert(!hicar_auth_consume_code17_id_rotate(auth, got_peer, sizeof(got_peer)));
+            /* Attempt 2: forced repair active, phone ignores PIN and sends STS M17 -> code=17 -> MUST trigger once */
+            hicar_auth_reset_session(auth);
+            assert(hicar_auth_feed_bytes(auth, (const uint8_t *)req_pin_false, strlen(req_pin_false)) == HICAR_OK);
+            assert(hicar_auth_process_hichain_msg(auth, m17_sfx, out4, sizeof(out4), &hc_res4) == HICAR_OK);
+            assert(hicar_auth_process_hichain_msg(auth, err17, out4, sizeof(out4), &hc_res4) == HICAR_OK);
+            got_peer[0] = '\0';
+            assert(hicar_auth_consume_code17_id_rotate(auth, got_peer, sizeof(got_peer)));
+            assert(strcmp(got_peer, peer_a_id) == 0);
+            assert(!hicar_auth_consume_code17_id_rotate(auth, got_peer, sizeof(got_peer)));
+        }
     }
 
     hicar_auth_destroy(auth);

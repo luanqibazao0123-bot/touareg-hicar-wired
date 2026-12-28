@@ -428,6 +428,48 @@ int hicar_trust_store_put_peer(hicar_trust_store_t *ts, const hicar_trust_peer_t
     return HICAR_OK;
 }
 
+size_t hicar_trust_store_remove_identity(hicar_trust_store_t *ts, const char *auth_id) {
+    if (!ts || !auth_id || auth_id[0] == '\0') return 0u;
+    size_t removed = 0u;
+    size_t dst = 0u;
+    for (size_t i = 0; i < ts->identity_count; i++) {
+        if (strcmp(ts->identities[i].auth_id, auth_id) == 0) {
+            removed++;
+            continue;
+        }
+        if (dst != i) {
+            ts->identities[dst] = ts->identities[i];
+        }
+        dst++;
+    }
+    if (removed > 0u) {
+        memset(&ts->identities[dst], 0, (ts->identity_count - dst) * sizeof(ts->identities[0]));
+        ts->identity_count = dst;
+    }
+    return removed;
+}
+
+size_t hicar_trust_store_remove_peer(hicar_trust_store_t *ts, const char *auth_id) {
+    if (!ts || !auth_id || auth_id[0] == '\0') return 0u;
+    size_t removed = 0u;
+    size_t dst = 0u;
+    for (size_t i = 0; i < ts->peer_count; i++) {
+        if (strcmp(ts->peers[i].auth_id, auth_id) == 0) {
+            removed++;
+            continue;
+        }
+        if (dst != i) {
+            ts->peers[dst] = ts->peers[i];
+        }
+        dst++;
+    }
+    if (removed > 0u) {
+        memset(&ts->peers[dst], 0, (ts->peer_count - dst) * sizeof(ts->peers[0]));
+        ts->peer_count = dst;
+    }
+    return removed;
+}
+
 const hicar_trust_identity_t *hicar_trust_store_find_identity(const hicar_trust_store_t *ts,
                                                               const uint8_t service_id[32],
                                                               const char *auth_id) {
@@ -885,6 +927,11 @@ struct hicar_auth {
     bool                   repair_active_this_session;
     char                   repair_peer_id[HICAR_AUTH_ID_BYTES + 1u];
     uint32_t               repair_attempts;
+    /* Experimental Issue #3 r6: wired-only identity rotation + trust prune after
+     * forced PAKE re-pair was ignored AND STS returned code=17 again. */
+    bool                   id_rotate_enabled;
+    bool                   id_rotate_requested;
+    char                   id_rotate_peer_id[HICAR_AUTH_ID_BYTES + 1u];
 
     hicar_trust_store_t    trust;
     hicar_json_framer_t    framer;
@@ -1415,6 +1462,8 @@ static int handle_pake_m3_exchange(hicar_auth_t *auth, const cJSON *payload,
     auth->repair_requested = false;
     auth->repair_peer_id[0] = '\0';
     auth->repair_attempts = 0u;
+    auth->id_rotate_requested = false;
+    auth->id_rotate_peer_id[0] = '\0';
 
     {
         char self_fp[17], peer_fp[17], def_sid_hex[65];
@@ -1924,6 +1973,23 @@ int hicar_auth_process_hichain_msg(hicar_auth_t *auth,
                                    (unsigned)HICAR_STS_CODE17_REPAIR_MAX_ATTEMPTS,
                                    auth->repair_peer_id);
                     }
+                    /* Experimental Issue #3 r6: only request identity rotation AFTER a forced
+                     * has_pin=true + pin_code session was ignored by the phone and still hit code=17. */
+                    if (auth->repair_active_this_session) {
+                        if (!auth->id_rotate_enabled) {
+                            HICAR_LOGW(TAG, "[EXP-R6] STS code=17 identity rotation disabled via %s",
+                                       HICAR_FLAG_NO_CODE17_ID_ROTATE);
+                        } else {
+                            auth->id_rotate_requested = true;
+                            snprintf(auth->id_rotate_peer_id, sizeof(auth->id_rotate_peer_id),
+                                     "%s", auth->peer_id);
+                            HICAR_LOGW(TAG, "[EXP-R6] STS code=17 persisted AFTER forced PAKE re-pair (attempt %u/%u) "
+                                            "-> requesting experimental wired identity rotation + trust prune for peer='%.16s...'",
+                                       (unsigned)auth->repair_attempts,
+                                       (unsigned)HICAR_STS_CODE17_REPAIR_MAX_ATTEMPTS,
+                                       auth->id_rotate_peer_id);
+                        }
+                    }
                 }
             }
             auth->state         = HICAR_AUTH_STATE_FAILED;
@@ -2305,6 +2371,7 @@ hicar_auth_t *hicar_auth_create(const hicar_auth_config_t *cfg,
     }
     auth->wireless_mode = !auth->cfg.usb_connection;
     auth->sts_code17_repair_enabled = true;
+    auth->id_rotate_enabled = true;
 
     (void)hicar_auth_compute_service_id(auth->pkg_name, auth->service_type, auth->default_service_id);
     hicar_trust_store_init(&auth->trust);
@@ -2444,6 +2511,29 @@ void hicar_auth_set_sts_code17_repair(hicar_auth_t *auth, bool enable) {
 
 bool hicar_auth_is_sts_code17_repair_enabled(const hicar_auth_t *auth) {
     return auth ? auth->sts_code17_repair_enabled : false;
+}
+
+void hicar_auth_set_code17_id_rotate(hicar_auth_t *auth, bool enable) {
+    if (!auth) return;
+    auth->id_rotate_enabled = enable;
+    if (!enable) {
+        auth->id_rotate_requested = false;
+        auth->id_rotate_peer_id[0] = '\0';
+    }
+}
+
+bool hicar_auth_is_code17_id_rotate_enabled(const hicar_auth_t *auth) {
+    return auth ? auth->id_rotate_enabled : false;
+}
+
+bool hicar_auth_consume_code17_id_rotate(hicar_auth_t *auth, char *out_peer_id, size_t out_cap) {
+    if (!auth || !auth->id_rotate_requested) return false;
+    if (out_peer_id && out_cap > 0u) {
+        snprintf(out_peer_id, out_cap, "%s", auth->id_rotate_peer_id);
+    }
+    auth->id_rotate_requested = false;
+    auth->id_rotate_peer_id[0] = '\0';
+    return true;
 }
 
 int hicar_auth_set_peer_bt_mac(hicar_auth_t *auth, const char *peer_bt_mac) {
