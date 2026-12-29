@@ -1,38 +1,55 @@
-Issue #3 & #1 combined EXPERIMENTAL temporary test package (v2.0.12-issue3-r6). Not a formal release. Do not merge into main.
-Base: test/issue3 (4c8e2d4, v2.0.12-issue3-r5).
+Issue #3 & #1 combined EXPERIMENTAL test package (v2.0.12-issue3-r9). Not a formal release. Do not merge into main.
+Base: test/issue3 (4839d95, v2.0.12-issue3-r6).
 
-EXPERIMENTAL CHANGE in v2.0.12-issue3-r6 (user-approved):
-  - Wired STS code=17 identity rotation + targeted trust prune:
-    * Trigger is conservative: ONLY in wired mode, ONLY AFTER the phone ignores r5's
-      forced has_pin=true + pin_code re-pair response AND returns 0x8080 inform_error
-      code=17 again while waiting for STS M18. Never fires on the first code=17 or
-      in wireless mode.
-    * Action:
-      1. Saves a one-time backup of trust.json to trust.json.bak_code17 (if not present).
-      2. Prunes ONLY the failing peer's record and the old self identity record from
-         trust.json (leaves other paired phones untouched) and saves atomically.
-      3. Rotates to a fresh locally-administered unicast BT MAC (02:xx:xx:xx:xx:xx,
-         avoiding 00:00:00:00:00:00 / 02:00:00:00:00:00 / current MAC) and derives a
-         new HiCar deviceId, persisted separately in /mnt/persist_new/vw_hicar/code17_rotated_id
-         (never overwrites user identity.conf).
-      4. Pushes the new identity into usb_ncm (carInfo rebuilt dynamically before each
-         send), dmsdp, nearby, and auth engines, and tears down the failed session so
-         the next reconnect presents the new identity as a fresh head unit.
-    * Safeguards & escape valve:
-      - Capped at 3 rotations per boot for the same peer with a 20s cooldown.
-      - Resets counters and logs "[EXP-R6] code=17 identity rotation RECOVERED" upon
-        successful reconnect.
-      - Disable immediately (without reflashing) via: touch /tmp/hicar_no_code17_id_rotate
-      - Reflashing r5 ignores code17_rotated_id and automatically reverts to base identity.
-  - Known risks:
-    * EXPERIMENTAL: may accumulate duplicate car entries on the phone or disturb first-time
-      pairing / other phones if triggered repeatedly. NOT yet verified on a real vehicle.
+CHANGES in v2.0.12-issue3-r7 .. v2.0.12-issue3-r9 (real-car verified on HUAWEI Pura X Max / HiCar 15.2.0.255, MH2p_CN_VWG36_P2878 v25.4.4):
+  1. [r7] Wired ncm0 PF-whitelist port reservation (src/hicar_dmsdp.c):
+     - Stock ncm0 PF permits TCP 7200:7202 + 25010 and UDP 7203:7205.
+     - When OEM EXLAP occupies bind_ip:25010, speaker1 automatically switches to UDP 7204
+       (verified 200 OK in 9 ms on HiCar 15.2.0.255), reserving TCP 7202 exclusively for mic1
+       so mic1 no longer falls back to blocked ephemeral ports (e.g. 49468/49466).
+     - Adds dmsdp_tcp_port_available() probe, ephemeral-port WARN log in dmsdp_start_mic(),
+       and escape valve: touch /tmp/hicar_wired_spk_tcp_always
+  2. [r7] MIC6 / MIC3 uplink DSP route coordination (src/hicar_audio.c):
+     - mic_capture_worker_main() requests 127.0.0.1:6039/mic/route?action=start&conn=169
+       (conn=159 for MIC3 fallback) before opening ALSA capture, and always sends action=stop
+       in cleanup: on every exit path.
+     - Fixes all-zero mic1 uplink capture (real-car peak: 0 -> 24500~30000).
+     - Escape valve: touch /tmp/hicar_no_mic_route
+  3. [r8] WeChat / VoIP call downlink unmute + RTP routing diagnostics (src/hicar_audio.c, src/hicar_dmsdp.c):
+     - Real-car RTP trace on HiCar 15.2.0.255 revealed interleaved trailer-bus streams:
+         ssrc=0x001003F0 usage=16 bus_id=1008 trailer=8 norm=8 (media / WeChat downlink)
+         ssrc=0x000203E9 usage=2  bus_id=1001 trailer=1 norm=1 (call control / silence frame)
+     - Because has_trailer_bus bypassed SSRC usage routing into music_bus, call_duplex mode
+       previously hard-muted music_gain_q8=0 (peak=0).
+     - Fix: keep music_bus audible at 204/256 (-2 dB) during call_duplex whenever voice_bus
+       and ring_bus are empty; immediately mute music_bus to 0 once voice_bus/ring_bus carries
+       call audio (zero echo regression on phones that separate call audio properly).
+     - Real-car downlink peak during WeChat call: 0 -> 15985~21480 (err=0, write_err=0).
+     - Adds rate-limited RTP trailer/SSRC route change logs (max 24 entries each).
+  4. [r9] Persistent OEM BT HFP passthrough for cellular calls (src/hicar_audio.c):
+     - Added au_hfp_passthrough_enabled() checking both /tmp/hicar_no_session_hfp_yield and
+       persistent /mnt/persist_new/vw_hicar/no_session_hfp_yield (survives reboot).
+     - When enabled, skips BOTH session-entry hfp_yield?mode=session AND call-edge
+       hfp_yield?mode=call (when call_voice_rx_frames < HICAR_AUDIO_CALL_TEL_MIN_FRAMES),
+       preventing VWHicarBridge (:6036) from disconnecting OEM BT HFP (conn=106).
+     - Real-car verified after soft reboot: "Session BT HFP yield skipped (HFP passthrough enabled)",
+       OEM BT HFP stays connected, cellular calls play over car speakers/mic when Bluetooth is selected.
 
-Retained from v2.0.12-issue3-r5:
-  - Sticky unitHasCenteredCarlifeBox reconnect fullscreen [59,16] fix in VWHicarBridge.jar
-    (confirmed fixed on real car in Issue #3 comment 8141263098).
-  - Unchanged: call audio / mic1 observation (not modified in r6).
+Real-car verification summary (HUAWEI Pura X Max, HiCar 15.2.0.255, no 0BDA:8771 dongle):
+  - STS passwordless reconnect & 60fps H.264 display: PASS (code=17 recovered by r6 identity rotation).
+  - Music playback (speaker1 UDP 7204): PASS (aac_dec advancing, err=0, write_err=0).
+  - Voice assistant / mic1 uplink (TCP 7202 + MIC6 conn=169): PASS (peak=24500~30000).
+  - WeChat VoIP call (bidirectional): PASS (downlink peak=15985~21480, uplink peak=3906~30000).
+  - Cellular call (callState=2): OEM BT HFP stays connected when HFP passthrough flag is present;
+    user currently needs to tap Bluetooth once on the car/phone dialer because DMSDP DeviceInfo (101)
+    still advertises the rotated BT MAC rather than the OEM BT MAC (planned follow-up for r10).
+
+Retained from v2.0.12-issue3-r6:
+  - Experimental wired STS code=17 identity rotation & targeted trust prune (disable via
+    touch /tmp/hicar_no_code17_id_rotate).
+  - Sticky unitHasCenteredCarlifeBox reconnect fullscreen [59,16] fix in VWHicarBridge.jar.
 
 Notes:
   - Does NOT bundle skin_pack/icon_on_mirrorlink (App-Connect HiCar icon is a separate skin patch).
-  - NOT yet tested on a real vehicle.
+  - Real-car verified on wired HUAWEI Pura X Max (15.2.0.255); NOT yet regression-tested on wireless
+    0BDA:8771 or other phone models / HarmonyOS 3.x-4.x.

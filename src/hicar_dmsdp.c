@@ -1565,6 +1565,19 @@ static void dmsdp_feed_decrypted_rtp(hicar_dmsdp_t *ctx, const uint8_t *rtp, siz
             ctx->audio_splitting = true;
             dmsdp_mutex_unlock(&ctx->mu);
         }
+        static uint32_t s_last_tr_ssrc = 0xFFFFFFFFu;
+        static uint32_t s_last_tr_val  = 0xFFFFFFFFu;
+        static int s_tr_log_cnt = 0;
+        if ((ssrc != s_last_tr_ssrc || u.trailer_bus_raw != s_last_tr_val) && s_tr_log_cnt < 24) {
+            s_last_tr_ssrc = ssrc;
+            s_last_tr_val  = u.trailer_bus_raw;
+            s_tr_log_cnt++;
+            HICAR_LOGI(DMSDP_TAG,
+                       "speaker1 RTP trailer route: ssrc=0x%08X usage=%u bus_id=%u trailer=%u norm=%d is_aac=%d pt=%u len=%zu",
+                       (unsigned)ssrc, (unsigned)((ssrc >> 16) & 0xFFFFu), (unsigned)(ssrc & 0x0FFFu),
+                       (unsigned)u.trailer_bus_raw, (int)u.normalized_bus, u.is_aac ? 1 : 0,
+                       (unsigned)(rtp[1] & 0x7Fu), payload_len);
+        }
         (void)hicar_audio_feed_packet(ctx->cfg.audio, HICAR_AUDIO_BUS_AUTO, payload, payload_len);
         return;
     }
@@ -1573,6 +1586,18 @@ static void dmsdp_feed_decrypted_rtp(hicar_dmsdp_t *ctx, const uint8_t *rtp, siz
     uint32_t bus_id = ssrc & 0x0FFFu;
     int bus_num = (bus_id >= 1000u && bus_id <= 1063u) ? (int)(bus_id - 1000u) : -1;
     int bus = dmsdp_route_audio_bus(ctx, bus_num, usage);
+    static uint32_t s_last_ssrc = 0xFFFFFFFFu;
+    static int s_last_bus = -99;
+    static int s_ssrc_log_cnt = 0;
+    if ((ssrc != s_last_ssrc || bus != s_last_bus) && s_ssrc_log_cnt < 24) {
+        s_last_ssrc = ssrc;
+        s_last_bus  = bus;
+        s_ssrc_log_cnt++;
+        HICAR_LOGI(DMSDP_TAG,
+                   "speaker1 RTP ssrc route: ssrc=0x%08X usage=%u bus_id=%u bus_num=%d -> bus=%d pt=%u len=%zu",
+                   (unsigned)ssrc, (unsigned)usage, (unsigned)bus_id, bus_num, bus,
+                   (unsigned)(rtp[1] & 0x7Fu), payload_len);
+    }
     (void)hicar_audio_feed_packet(ctx->cfg.audio, bus, payload, payload_len);
 }
 
@@ -1757,6 +1782,39 @@ static bool dmsdp_is_wireless_bind_ip(const char *bind_ip) {
     /* P2878 bcm0 SoftAP uses 10.174.189.1 (PF allows TCP 7200:7205 & UDP 7203:7205;
      * OEM EXLAP occupies bcm0:25010). Wired ncm0 uses 192.168.66.150 (PF allows 7200:7202, 25010). */
     return (strncmp(bind_ip, "10.", 3u) == 0);
+}
+
+static bool dmsdp_flag_exists(const char *path) {
+    if (!path || path[0] == '\0') return false;
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        fclose(f);
+        return true;
+    }
+    return false;
+}
+
+static bool dmsdp_tcp_port_available(const char *bind_ip, uint16_t port) {
+    if (!bind_ip || bind_ip[0] == '\0' || port == 0u) return false;
+    dmsdp_wsa_init_once();
+    dmsdp_sock_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == DMSDP_INVALID_SOCK) return false;
+
+    int opt = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (inet_pton(AF_INET, bind_ip, &addr.sin_addr) != 1) {
+        DMSDP_CLOSESOCK(fd);
+        return false;
+    }
+
+    bool ok = (bind(fd, (struct sockaddr *)&addr, (dmsdp_socklen_t)sizeof(addr)) == 0);
+    DMSDP_CLOSESOCK(fd);
+    return ok;
 }
 
 static bool dmsdp_tcp_port_in_use_locked(const hicar_dmsdp_t *ctx, uint16_t p) {
@@ -2049,6 +2107,13 @@ static int dmsdp_start_mic(hicar_dmsdp_t *ctx, uint16_t *out_port) {
     uint16_t port = 0u;
     dmsdp_sock_t lfd = dmsdp_tcp_listen_prefer(bind_ip, mic_tcp_prefs, mic_tcp_n, &port);
     if (lfd == DMSDP_INVALID_SOCK) return HICAR_ERR_IO;
+
+    if (!wireless_ip && port != HICAR_PF_PORT_MIC_TCP && port != HICAR_PF_PORT_EXLAP_TCP) {
+        HICAR_LOGW(DMSDP_TAG,
+                   "mic1 bound ephemeral port %u (outside wired ncm0 PF whitelist %u/%u)!",
+                   (unsigned)port, (unsigned)HICAR_PF_PORT_MIC_TCP,
+                   (unsigned)HICAR_PF_PORT_EXLAP_TCP);
+    }
 
     dmsdp_mutex_lock(&ctx->mu);
     ctx->mic_stop = 0;
@@ -2839,7 +2904,9 @@ static void dmsdp_handle_text(hicar_dmsdp_t *ctx, const uint8_t *buf, size_t len
                  * - Known HiCar < 15 (HarmonyOS 3.0/4.x): immediately use UDP (7204), omit TCP: 1.
                  * - HiCar >= 15 (HarmonyOS 5/6): default TCP (7202) with TCP: 1.
                  * - Unknown (0): try TCP on round 1; P0-1b NO_ANSWER instantly switches to UDP! */
+                char spk_bind_ip[32];
                 dmsdp_mutex_lock(&ctx->mu);
+                snprintf(spk_bind_ip, sizeof(spk_bind_ip), "%s", ctx->cfg.bind_ip);
                 bool known_legacy = (ctx->phone_hicar_major > 0 &&
                                      ctx->phone_hicar_major < HICAR_DMSDP_TCP_MIN_HICAR_MAJOR);
                 if (known_legacy && !ctx->spk_udp_fallback) {
@@ -2850,6 +2917,19 @@ static void dmsdp_handle_text(hicar_dmsdp_t *ctx, const uint8_t *buf, size_t len
                 }
                 bool use_tcp = ctx->cfg.prefer_tcp_audio && !ctx->spk_udp_fallback && !known_legacy;
                 dmsdp_mutex_unlock(&ctx->mu);
+
+                /* Wired ncm0 PF allows TCP 7200:7202 + 25010 and UDP 7203:7205.
+                 * When OEM EXLAP holds bind_ip:25010, reserve TCP 7202 exclusively for mic1
+                 * and run speaker1 on UDP (7204) so music + call/voice mic never exhaust PF ports. */
+                if (use_tcp && !dmsdp_is_wireless_bind_ip(spk_bind_ip) &&
+                    !dmsdp_flag_exists("/tmp/hicar_wired_spk_tcp_always") &&
+                    !dmsdp_tcp_port_available(spk_bind_ip, HICAR_PF_PORT_EXLAP_TCP)) {
+                    use_tcp = false;
+                    HICAR_LOGI(DMSDP_TAG,
+                               "Wired ncm0: %s:%u unavailable (OEM EXLAP) -> speaker1 UDP (reserving TCP %u for mic1)",
+                               spk_bind_ip, (unsigned)HICAR_PF_PORT_EXLAP_TCP,
+                               (unsigned)HICAR_PF_PORT_MIC_TCP);
+                }
 
                 uint16_t spk_port = 0u;
                 if (dmsdp_start_speaker(ctx, use_tcp, &spk_port) == HICAR_OK) {

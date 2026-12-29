@@ -1987,6 +1987,11 @@ static void au_eval_call_route_locked(hicar_audio_t *ctx, uint64_t now_m) {
 
 /* Session-scoped Tier 1 BT HFP temporary yield on HiCar foreground entry (mirrors OEM CarPlay;
  * NEVER deletes BT pairing and NEVER touches DSI entertainment focus). */
+static bool au_hfp_passthrough_enabled(void) {
+    return au_flag_exists(HICAR_AUDIO_NO_SESS_HFP_PATH) ||
+           au_flag_exists("/mnt/persist_new/vw_hicar/no_session_hfp_yield");
+}
+
 static void do_session_hfp_yield_sync(hicar_audio_t *ctx) {
     au_mutex_lock(&ctx->mx);
     ctx->session_hfp_yield_req = 0;
@@ -1994,8 +1999,8 @@ static void do_session_hfp_yield_sync(hicar_audio_t *ctx) {
     au_mutex_unlock(&ctx->mx);
 
     if (already) return;
-    if (au_flag_exists(HICAR_AUDIO_NO_SESS_HFP_PATH)) {
-        au_log("Session BT HFP yield skipped (disabled by %s)", HICAR_AUDIO_NO_SESS_HFP_PATH);
+    if (au_hfp_passthrough_enabled()) {
+        au_log("Session BT HFP yield skipped (HFP passthrough enabled)");
         return;
     }
 
@@ -2053,6 +2058,17 @@ static void do_tel_focus_probe_sync(hicar_audio_t *ctx) {
 
     /* ---- DEFAULT MODE A PATH (!use_tel6): yield HFP directly into live-verified MPL8/167 ---- */
     if (!use_tel6) {
+        if (au_hfp_passthrough_enabled()) {
+            au_mutex_lock(&ctx->mx);
+            uint32_t vr = ctx->call_voice_rx_frames;
+            ctx->call_route_mode = HICAR_CALL_ROUTE_HFP_YIELD;
+            au_mutex_unlock(&ctx->mx);
+            if (vr < HICAR_AUDIO_CALL_TEL_MIN_FRAMES) {
+                au_log("DSI call BT HFP yield skipped (HFP passthrough enabled, call_voice_rx=%u)",
+                       (unsigned)vr);
+                return;
+            }
+        }
         char yresp[320];
         au_mutex_lock(&ctx->mx);
         ctx->tel_hfp_yield_tried = 1;
@@ -3462,10 +3478,60 @@ static void *playback_worker_main(void *arg) {
     return NULL;
 }
 
+#define HICAR_AUDIO_MIC_ROUTE_PORT       6039
+#define HICAR_AUDIO_MIC_ROUTE_CONN_MIC6  169
+#define HICAR_AUDIO_MIC_ROUTE_CONN_MIC3  159
+#define HICAR_AUDIO_NO_MIC_ROUTE_PATH    "/tmp/hicar_no_mic_route"
+
+static int au_mic_route_conn_for_dev(const char *dev) {
+    if (!dev || !dev[0]) return 0;
+    if (strstr(dev, "MIC6") != NULL) return HICAR_AUDIO_MIC_ROUTE_CONN_MIC6;
+    if (strstr(dev, "MIC3") != NULL) return HICAR_AUDIO_MIC_ROUTE_CONN_MIC3;
+    return 0;
+}
+
+static bool au_mic_route_resp_ok(int code, const char *resp) {
+    if (code != 200 || !resp) return false;
+    if (strstr(resp, "\"ok\":false") != NULL) return false;
+    if (strstr(resp, "\"ok\":true") != NULL) return true;
+    if (strncmp(resp, "OK", 2u) == 0) return true;
+    return false;
+}
+
+static int au_mic_route_start_qnx(hicar_audio_t *ctx, const char *dev) {
+    if (!ctx || au_flag_exists(HICAR_AUDIO_NO_MIC_ROUTE_PATH)) {
+        return 0;
+    }
+    int conn = au_mic_route_conn_for_dev(dev);
+    if (conn <= 0) return 0;
+
+    char path[96];
+    char resp[256];
+    snprintf(path, sizeof(path), "/mic/route?action=start&conn=%d", conn);
+    int code = au_ctx_http_get(ctx, HICAR_AUDIO_MIC_ROUTE_PORT, path, resp, sizeof(resp), 1000);
+    au_strip_crlf(resp);
+    bool ok = au_mic_route_resp_ok(code, resp);
+    au_log("MIC route start dev=%s conn=%d via :%d -> http=%d ok=%d resp=%s",
+           dev, conn, HICAR_AUDIO_MIC_ROUTE_PORT, code, ok ? 1 : 0, resp[0] ? resp : "<empty>");
+    return ok ? conn : 0;
+}
+
+static void au_mic_route_stop_qnx(hicar_audio_t *ctx, int conn) {
+    if (!ctx || conn <= 0) return;
+    char path[96];
+    char resp[256];
+    snprintf(path, sizeof(path), "/mic/route?action=stop&conn=%d", conn);
+    int code = au_ctx_http_get(ctx, HICAR_AUDIO_MIC_ROUTE_PORT, path, resp, sizeof(resp), 400);
+    au_strip_crlf(resp);
+    au_log("MIC route stop conn=%d via :%d -> http=%d resp=%s",
+           conn, HICAR_AUDIO_MIC_ROUTE_PORT, code, resp[0] ? resp : "<empty>");
+}
+
 static void *mic_capture_worker_main(void *arg) {
     hicar_audio_t *ctx = (hicar_audio_t *)arg;
     au_boost_thread_prio_qnx(2, "mic");
     snd_pcm_t *pcm = NULL;
+    int mic_route_conn = 0;
 
     if (load_alsa_api() != 0 || !g_alsa.plugin_read) {
         au_log("WARN MIC capture unavailable (libasound missing plugin_read)");
@@ -3474,18 +3540,24 @@ static void *mic_capture_worker_main(void *arg) {
 
     char opened_dev[64];
     snprintf(opened_dev, sizeof(opened_dev), "%s", ctx->mic_dev);
+    mic_route_conn = au_mic_route_start_qnx(ctx, opened_dev);
     int rc = g_alsa.open_name(&pcm, opened_dev, SND_PCM_OPEN_CAPTURE);
     if ((rc < 0 || !pcm) && strcmp(opened_dev, HICAR_AUDIO_MIC_FALLBACK_DEV) != 0) {
         au_log("WARN open MIC %s failed rc=%d -> falling back to %s",
                opened_dev, rc, HICAR_AUDIO_MIC_FALLBACK_DEV);
+        if (mic_route_conn > 0) {
+            au_mic_route_stop_qnx(ctx, mic_route_conn);
+            mic_route_conn = 0;
+        }
         snprintf(opened_dev, sizeof(opened_dev), "%s", HICAR_AUDIO_MIC_FALLBACK_DEV);
+        mic_route_conn = au_mic_route_start_qnx(ctx, opened_dev);
         rc = g_alsa.open_name(&pcm, opened_dev, SND_PCM_OPEN_CAPTURE);
     }
     if (rc < 0 || !pcm) {
         au_log("ERR open MIC %s failed rc=%d", opened_dev, rc);
         goto cleanup;
     }
-    au_log("MIC capture ready dev=%s", opened_dev);
+    au_log("MIC capture ready dev=%s route_conn=%d", opened_dev, mic_route_conn);
 
     snd_pcm_channel_info_t ci;
     memset(&ci, 0, sizeof(ci));
@@ -3545,6 +3617,9 @@ static void *mic_capture_worker_main(void *arg) {
     pcm = NULL;
 
 cleanup:
+    if (mic_route_conn > 0) {
+        au_mic_route_stop_qnx(ctx, mic_route_conn);
+    }
     /* v1.8.0 P1 FIX: ALWAYS clear mic_active on EVERY exit path (early open/params failure
      * OR normal stop) while keeping mic_started intact so next hicar_audio_mic_start() sees
      * can_reuse==0, safely joins this exited thread via hicar_audio_mic_stop(), and reopens
@@ -4055,6 +4130,18 @@ static size_t mixer_pull_locked(hicar_audio_t *ctx, int16_t *out_stereo, size_t 
     int mic_q8 = ctx->mic_duck_q8;
     uint64_t now_m = au_ctx_now_ms(ctx);
     int call_duplex = au_is_call_duplex_locked(ctx, now_m);
+    bool call_has_voice_bus =
+        (ctx->voice_bus.used > 0u || ctx->ring_bus.used > 0u) ||
+        (ctx->has_call_pcm && now_m >= ctx->last_call_pcm_ms &&
+         (now_m - ctx->last_call_pcm_ms) < (uint64_t)HICAR_AUDIO_CALL_DUPLEX_HOLD_MS);
+    if (call_duplex && !call_has_voice_bus && ctx->music_bus.used > 0u) {
+        static uint64_t s_last_voip_fb_log_ms = 0u;
+        if (now_m - s_last_voip_fb_log_ms >= 5000u) {
+            s_last_voip_fb_log_ms = now_m;
+            au_log("Call duplex with empty voice/ring bus -> keeping music_bus audible (gain=%d/256) for VoIP/WeChat downlink",
+                   (int)HICAR_AUDIO_GAIN_CALL_OV_Q8);
+        }
+    }
 
     int duck_active_any = 0;
     int32_t peak_abs = 0;
@@ -4080,7 +4167,9 @@ static size_t mixer_pull_locked(hicar_audio_t *ctx, int16_t *out_stereo, size_t 
 
         /* True 4-bus parallel amplitude mixing:
          *   - Full-duplex call/ring (call_duplex != 0):
-         *       music  = 0 (zero echo leak into MIC6)
+         *       music  = 0 when voice/ring bus carries call (zero echo leak into MIC6);
+         *                204/256 when voice/ring bus is empty (phones like HiCar 15.2.0.255
+         *                that deliver WeChat/VoIP call downlink on music_bus!)
          *       voice  = 204/256 (~-2dB, NEVER muted by mic_active!)
          *       ring   = 230/256 (~-1dB, NEVER muted by mic_active!)
          *       prompt = 128/256 (-6dB soft notification/nav during call)
@@ -4096,7 +4185,7 @@ static size_t mixer_pull_locked(hicar_audio_t *ctx, int16_t *out_stereo, size_t 
         int ring_gain_q8;
         int prompt_gain_q8;
         if (call_duplex) {
-            music_gain_q8  = 0;
+            music_gain_q8  = call_has_voice_bus ? 0 : HICAR_AUDIO_GAIN_CALL_OV_Q8;
             voice_gain_q8  = HICAR_AUDIO_GAIN_CALL_OV_Q8;
             ring_gain_q8   = HICAR_AUDIO_GAIN_CALL_RING_Q8;
             prompt_gain_q8 = HICAR_AUDIO_GAIN_CALL_PROMPT_Q8;
