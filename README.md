@@ -17,7 +17,7 @@
 > [!IMPORTANT]
 > **无线 HiCar 请买奥睿科（ORICO）BTA-508 蓝牙棒。**
 >
-> 插上这款蓝牙棒，**鸿蒙 7.0 手机可以丝滑连接无线 HiCar**，上车自动连，不用插线。已适配 **HUAWEI Pura X Max 典藏版（HarmonyOS 7.0.0.130 SP6）**。
+> 插上这款蓝牙棒，**鸿蒙 7.0 手机能连上无线 HiCar**，上车自动连，不用插线。已适配 **HUAWEI Pura X Max 典藏版（HarmonyOS 7.0.0.130 SP6）**。
 >
 > 其他型号蓝牙棒不保证能用，买错了连不上先别怪包。蓝牙通话问题目前还没有完全解决，这点先说清。
 
@@ -124,7 +124,7 @@ flowchart LR
 |---|---|
 | **已验证车型与车机** | 2019–2023 大众途锐 CR7（MH2p / QNX 6.6，实车验证固件 `MH2p_CN_VWG36_P2878`） |
 | **已验证连接方式** | 有线：原厂中控 USB 数据口（USB CDC-NCM）；无线：奥睿科 BTA-508 蓝牙棒 + 5GHz Wi-Fi，上车自动连接 |
-| **支持手机系统** | HarmonyOS 3.0 / 4.x、HarmonyOS NEXT 5.0 / 6.0 / **7.0（Pura X Max 典藏版已适配，无线丝滑连接）** |
+| **支持手机系统** | HarmonyOS 3.0 / 4.x、HarmonyOS NEXT 5.0 / 6.0 / **7.0（Pura X Max 典藏版已适配，无线可连接）** |
 | **支持手机品牌** | 华为（VID `0x12D1`）、荣耀（VID `0x339B`）支持有线 HiCar 的机型 |
 | **原厂 CarPlay 共存** | 完全共存；iPhone 有线/无线接入时自动让位，不修改 Apple `0x05AC` 配置 |
 | **ICCOA CarLink 共存** | 与 [touareg-iccoa](https://github.com/luanqibazao0123-bot/touareg-iccoa) 三槽位零冲突 |
