@@ -1,13 +1,56 @@
-# Touareg HiCar Wired
+<div align="center">
 
-[![Release](https://img.shields.io/badge/release-v2.0.9-blue.svg)](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases)
-[![Platform](https://img.shields.io/badge/target-QNX%206.6%20ARMv7%20(MH2p)-0078D4.svg)](#适配环境与支持机型)
-[![Protocol](https://img.shields.io/badge/protocol-HiCar%20Wired%20USB%20NCM-CB3E32.svg)](#系统架构)
-[![License](https://img.shields.io/badge/license-GPL--2.0-green.svg)](LICENSE)
+# 途锐原生华为 HiCar
 
-**大众途锐 CR7（MH2p / QNX 6.6）原厂车机原生有线华为 HiCar 互联方案** — 无需外接互联盒子，通过车机原厂 USB 接口直接连接华为 / 荣耀（HarmonyOS）手机，以 **USB CDC-NCM 虚拟以太网** 承载完整的华为 HiCar 有线协议栈（Nearby → HiChain → DMSDP → HiSight），在 15 英寸原厂中控屏上实现 **60fps 硬件解码投屏、多点触控与 UIBC 反控、全双工通话与立体声媒体**，并与原厂 Apple CarPlay、Touareg ICCOA CarLink **三协议零冲突共存**。
+<p>一根 U 盘，免拆免费<br><b>有线 + 无线 HiCar · 满屏投屏 · 小艺语音</b><br>适用于 2019–2023 款中规途锐（15 寸中控 + 12 寸全液晶仪表，MH2p 车机）</p>
 
-> **纯 C11 原生实现**：本项目完整实现华为 HiCar 有线协议栈的字节级线协议，运行于 QNX 6.6 ARMv7-A softfp，**不依赖任何闭源 `.so` 或第三方车机扩展插件**，仅链接 `libc.so.3` 与 QNX 原生库。
+<p>
+  <a href="https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/latest"><b>下载最新正式版 v2.0.11</b></a> ·
+  <a href="#能不能装">能不能装</a> ·
+  <a href="#安装">怎么装</a> ·
+  <a href="#更新日志">更新日志</a> ·
+  <a href="https://github.com/luanqibazao0123-bot/touareg-hicar-wired/issues">问题反馈</a>
+</p>
+
+</div>
+
+> [!IMPORTANT]
+> **无线 HiCar 请买奥睿科（ORICO）BTA-508 蓝牙棒。**
+>
+> 插上这款蓝牙棒，**鸿蒙 7.0 手机可以丝滑连接无线 HiCar**，上车自动连，不用插线。已适配 **HUAWEI Pura X Max 典藏版（HarmonyOS 7.0.0.130 SP6）**。
+>
+> 其他型号蓝牙棒不保证能用，买错了连不上先别怪包。蓝牙通话问题目前还没有完全解决，这点先说清。
+
+---
+
+## 更新日志
+
+### v2.0.12-issue3-r9（测试版，2026-12-29）
+- 修复有线重连 `code=17`、小艺麦克风端口/路由、微信通话静音与蓝牙 HFP 放行。
+- 鸿蒙 7.0 已适配（Pura X Max 典藏版实测），配合奥睿科 BTA-508 蓝牙棒可无线连接。
+- 已知问题：蓝牙通话还没有完全解决。测试版下载见 [Releases](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases)。
+
+### v2.0.11（正式版，2026-12-24）
+- 修复小艺语音音量太小、静音看门狗误触、开机首启加载防护。
+- 默认 DPI 调整为 220，画面更清晰。
+
+### v2.0.10（2026-12-23）
+- 修复首次配对后拔插重连报 STS 错误、免码重连失败。
+
+### v2.0.9（2026-12-17）
+- 首发开源版本：原生有线 HiCar，U 盘免拆直刷。
+
+---
+
+<a id="能不能装"></a>
+
+## 能不能装
+
+✅ **能装**：2019–2023 款中规途锐，**15 寸中控 + 12 寸全液晶仪表**，MH2p 车机（实车验证固件 P2878）。华为 / 荣耀鸿蒙手机，有线直接插线用；无线请配奥睿科 BTA-508 蓝牙棒。
+
+❌ **不能装**：9.2 寸小屏 + 机械指针仪表、2025 款以后新途锐、老款二代途锐（7P）。
+
+与原厂 Apple CarPlay、[ICCOA CarLink](https://github.com/luanqibazao0123-bot/touareg-iccoa) 三协议共存，互不冲突。
 
 ---
 
@@ -80,8 +123,8 @@ flowchart LR
 | 项目 | 说明 |
 |---|---|
 | **已验证车型与车机** | 2019–2023 大众途锐 CR7（MH2p / QNX 6.6，实车验证固件 `MH2p_CN_VWG36_P2878`） |
-| **已验证连接方式** | 原厂中控 USB 数据口有线连接（USB CDC-NCM 虚拟以太网） |
-| **支持手机系统** | HarmonyOS 3.0 / 4.x、HarmonyOS NEXT 5.0.0.126 SP8+ / 6.0（含 Mate 80 Pro Max 实车验证路径） |
+| **已验证连接方式** | 有线：原厂中控 USB 数据口（USB CDC-NCM）；无线：奥睿科 BTA-508 蓝牙棒 + 5GHz Wi-Fi，上车自动连接 |
+| **支持手机系统** | HarmonyOS 3.0 / 4.x、HarmonyOS NEXT 5.0 / 6.0 / **7.0（Pura X Max 典藏版已适配，无线丝滑连接）** |
 | **支持手机品牌** | 华为（VID `0x12D1`）、荣耀（VID `0x339B`）支持有线 HiCar 的机型 |
 | **原厂 CarPlay 共存** | 完全共存；iPhone 有线/无线接入时自动让位，不修改 Apple `0x05AC` 配置 |
 | **ICCOA CarLink 共存** | 与 [touareg-iccoa](https://github.com/luanqibazao0123-bot/touareg-iccoa) 三槽位零冲突 |
@@ -123,12 +166,12 @@ python tools/build_host_tests.py
 
 ## 安装
 
-> 首选 **U 盘免拆直刷**：免拆机、免 SSH，插盘即刷。刷机包下载自 [Release v2.0.9](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/tag/v2.0.9)。
+> 首选 **U 盘免拆直刷**：免拆机、免 SSH，插盘即刷。刷机包下载自 [Release v2.0.11](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/tag/v2.0.11)。
 
 ### 方式一：U 盘免拆直刷（推荐）
 
 1. **准备 U 盘**：全新、空白、容量 ≤ 32 GB 的 **FAT32** U 盘（不要 exFAT / NTFS，不要往旧安装盘上覆盖解压）。
-2. **解压到根目录**：下载 [touareg_hicar_usb_v2.0.9.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.9/touareg_hicar_usb_v2.0.9.zip)，把全部内容解压到 U 盘**第一层根目录**，确保第一层直接能看到 `Data/`、`Meta/`、`Mods/`、`Logs/`（不要多套一层文件夹；macOS 请清理自动生成的 `._*` 和 `.DS_Store`）。
+2. **解压到根目录**：下载 [touareg_hicar_usb_v2.0.11.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.11/touareg_hicar_usb_v2.0.11.zip)，把全部内容解压到 U 盘**第一层根目录**，确保第一层直接能看到 `Data/`、`Meta/`、`Mods/`、`Logs/`（不要多套一层文件夹；macOS 请清理自动生成的 `._*` 和 `.DS_Store`）。
 3. **上车插盘自动安装**：
    - 安全弹出 U 盘 → 启动车辆（确保全过程不断电）→ 插入**前排扶手箱或中控下方的数据 USB 口**（后排仅充电口不可用，勿接拓展坞）。
    - 约 10 秒后车机自动进入更新界面并重启安装（全程约 2–3 分钟，期间切勿拔盘或熄火）。
@@ -138,7 +181,7 @@ python tools/build_host_tests.py
    - 用高速数据线连接车机前排原厂数据 USB 口；首次连接按手机弹窗确认 6 位 PIN 授权，后续插线自动免码无感重连。
    - 支持 `1664×736@60fps` 宽屏卡片布局、多指触控缩放、方向盘切歌/接挂电话、短按语音键唤醒小艺、5 连击顶部状态栏应急撤防。
 
-**一键无损卸载**：下载 [touareg_hicar_uninstall_usb_v2.0.9.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.9/touareg_hicar_uninstall_usb_v2.0.9.zip) 解压到 FAT32 盘根目录插车刷一次即可（若与 ICCOA CarLink 共存，会自动保留其配置不被误删）；或在刷机盘 `Mods/VW_HiCar/` 内新建空文件 `uninstall.txt` 再插车刷一次。
+**一键无损卸载**：下载 [touareg_hicar_uninstall_usb_v2.0.9.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.11/touareg_hicar_uninstall_usb_v2.0.9.zip) 解压到 FAT32 盘根目录插车刷一次即可（若与 ICCOA CarLink 共存，会自动保留其配置不被误删）；或在刷机盘 `Mods/VW_HiCar/` 内新建空文件 `uninstall.txt` 再插车刷一次。
 
 ### 遇到问题？先导出日志发给我，我来帮你看
 
@@ -156,7 +199,7 @@ python tools/build_host_tests.py
 ### 方式二：车机端脚本（开发 / SSH 场景）
 
 ```sh
-# 安装 / 原地升级（v1.x/v2.0.x -> v2.0.9，幂等）
+# 安装 / 原地升级（幂等）
 sh deploy/install_hicar.sh
 
 # 查看运行状态
