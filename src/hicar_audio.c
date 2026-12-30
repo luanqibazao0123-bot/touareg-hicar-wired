@@ -3478,7 +3478,7 @@ static void *playback_worker_main(void *arg) {
     return NULL;
 }
 
-#define HICAR_AUDIO_MIC_ROUTE_PORT       6039
+#define HICAR_AUDIO_MIC_ROUTE_PORT       HICAR_AUDIO_FOCUS_PORT_PRIMARY /* 6036: built-in VWHicarBridge */
 #define HICAR_AUDIO_MIC_ROUTE_CONN_MIC6  169
 #define HICAR_AUDIO_MIC_ROUTE_CONN_MIC3  159
 #define HICAR_AUDIO_NO_MIC_ROUTE_PATH    "/tmp/hicar_no_mic_route"
@@ -3507,12 +3507,15 @@ static int au_mic_route_start_qnx(hicar_audio_t *ctx, const char *dev) {
 
     char path[96];
     char resp[256];
-    snprintf(path, sizeof(path), "/mic/route?action=start&conn=%d", conn);
-    int code = au_ctx_http_get(ctx, HICAR_AUDIO_MIC_ROUTE_PORT, path, resp, sizeof(resp), 1000);
+    snprintf(path, sizeof(path), "/mic/route?op=start&conn=%d", conn);
+    int code = au_ctx_http_get(ctx, HICAR_AUDIO_MIC_ROUTE_PORT, path, resp, sizeof(resp), 1200);
     au_strip_crlf(resp);
     bool ok = au_mic_route_resp_ok(code, resp);
     au_log("MIC route start dev=%s conn=%d via :%d -> http=%d ok=%d resp=%s",
            dev, conn, HICAR_AUDIO_MIC_ROUTE_PORT, code, ok ? 1 : 0, resp[0] ? resp : "<empty>");
+    if (ok) {
+        au_sleep_ms(30);
+    }
     return ok ? conn : 0;
 }
 
@@ -3520,7 +3523,7 @@ static void au_mic_route_stop_qnx(hicar_audio_t *ctx, int conn) {
     if (!ctx || conn <= 0) return;
     char path[96];
     char resp[256];
-    snprintf(path, sizeof(path), "/mic/route?action=stop&conn=%d", conn);
+    snprintf(path, sizeof(path), "/mic/route?op=stop&conn=%d", conn);
     int code = au_ctx_http_get(ctx, HICAR_AUDIO_MIC_ROUTE_PORT, path, resp, sizeof(resp), 400);
     au_strip_crlf(resp);
     au_log("MIC route stop conn=%d via :%d -> http=%d resp=%s",

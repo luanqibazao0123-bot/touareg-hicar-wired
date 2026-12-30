@@ -1774,6 +1774,42 @@ static void on_veh_touch(void *user, const hicar_udp_pkt_t *pkt) {
         return;
     }
 
+    hicar_uibc_point_t pt;
+    pt.id = 0u;
+    hicar_hisight_map_touch_xy(app->hisight, pkt->rel_x, pkt->rel_y, cw, ch, &pt.x, &pt.y);
+
+    /* P2878 emits PRESS(4,g1=1) -> TAP(1,g1=0) for single taps and terminates gestures
+     * with g1<=0 or type in {1,2,3,12,17,19,20,21}. Never send a second TOUCH_DOWN while
+     * a finger is already down (prevents double characters on soft keyboards) or leak UP. */
+    bool is_terminal = (pkt->g1 <= 0 ||
+                        pkt->type == HICAR_UDP_TYPE_TAP ||
+                        pkt->type == 2  /* DOUBLETAP */ ||
+                        pkt->type == HICAR_UDP_TYPE_RELEASE ||
+                        pkt->type == 12 /* RIGHTCLICK */ ||
+                        pkt->type == 17 /* FORCE_TAP */ ||
+                        pkt->type == 19 /* FORCE_RELEASE */ ||
+                        pkt->type == 20 /* TAP2 */ ||
+                        pkt->type == 21 /* DOUBLETAP2 */);
+    if (is_terminal) {
+        if (prev_fingers == 2) {
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_MOVE, &last_p0, 1u);
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &last_p0, 1u);
+        } else if (prev_fingers == 1) {
+            hicar_uibc_point_t up_pt = (pkt->rel_x == 0 && pkt->rel_y == 0) ? last_p0 : pt;
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &up_pt, 1u);
+        } else if (pkt->type == HICAR_UDP_TYPE_TAP) {
+            /* Isolated TAP with no preceding PRESS: synthesize DOWN + UP */
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_DOWN, &pt, 1u);
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &pt, 1u);
+        }
+        hicar_vehicle_reset_raw2_track();
+        app_mutex_lock(&app->mu);
+        app->active_fingers = 0;
+        app->last_pt0 = pt;
+        app_mutex_unlock(&app->mu);
+        return;
+    }
+
     if (pkt->type == HICAR_UDP_TYPE_RAW2) {
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
         hicar_vehicle_expand_raw2(pkt->rel_x, pkt->rel_y, pkt->p1, pkt->p2,
@@ -1797,19 +1833,13 @@ static void on_veh_touch(void *user, const hicar_udp_pkt_t *pkt) {
         return;
     }
 
-    hicar_uibc_point_t pt;
-    pt.id = 0u;
-    hicar_hisight_map_touch_xy(app->hisight, pkt->rel_x, pkt->rel_y, cw, ch, &pt.x, &pt.y);
-
-    if (pkt->type == HICAR_UDP_TYPE_TAP) {
-        (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_DOWN, &pt, 1u);
-        (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &pt, 1u);
-        hicar_vehicle_reset_raw2_track();
-        app_mutex_lock(&app->mu);
-        app->active_fingers = 0;
-        app->last_pt0 = pt;
-        app_mutex_unlock(&app->mu);
-    } else if (pkt->type == HICAR_UDP_TYPE_PRESS) {
+    if (pkt->type == HICAR_UDP_TYPE_PRESS) {
+        if (prev_fingers == 2) {
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_MOVE, &last_p0, 1u);
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &last_p0, 1u);
+        } else if (prev_fingers == 1) {
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &last_p0, 1u);
+        }
         (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_DOWN, &pt, 1u);
         app_mutex_lock(&app->mu);
         app->active_fingers = 1;
@@ -1820,18 +1850,6 @@ static void on_veh_touch(void *user, const hicar_udp_pkt_t *pkt) {
         (void)hicar_hisight_send_touch(app->hisight, act, &pt, 1u);
         app_mutex_lock(&app->mu);
         app->active_fingers = 1;
-        app->last_pt0 = pt;
-        app_mutex_unlock(&app->mu);
-    } else if (pkt->type == HICAR_UDP_TYPE_RELEASE) {
-        if (prev_fingers == 2) {
-            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_MOVE, &last_p0, 1u);
-            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &last_p0, 1u);
-        } else {
-            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &pt, 1u);
-        }
-        hicar_vehicle_reset_raw2_track();
-        app_mutex_lock(&app->mu);
-        app->active_fingers = 0;
         app->last_pt0 = pt;
         app_mutex_unlock(&app->mu);
     }

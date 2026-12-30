@@ -1733,6 +1733,7 @@ public final class HicarBridgeTest {
         int initialEntConn = 21;
         int curEntConn = 21;
         boolean failNext167 = false;
+        int failMicConn = -1;
         boolean pauseNext168 = false;
         boolean startOnlyNoFade168 = false;
         boolean hfpBlocked104 = false;
@@ -1775,6 +1776,11 @@ public final class HicarBridgeTest {
             if (failNext167 && conn == 167) {
                 failNext167 = false;
                 listener.errorConnection(conn, amp, 5);
+                return;
+            }
+            if (failMicConn == conn) {
+                failMicConn = -1;
+                listener.errorConnection(conn, amp, 2);
                 return;
             }
             if (pauseNext168 && conn == 168) {
@@ -3703,6 +3709,86 @@ public final class HicarBridgeTest {
         }
     }
 
+    private static void testIssue3MicRouteController() throws Exception {
+        AudioFocusServer srv = null;
+        try {
+            FakeAudioManagement fakeAm = new FakeAudioManagement();
+            FakeAudioDsiProxy fakeProxy = new FakeAudioDsiProxy(fakeAm);
+            srv = new AudioFocusServer(null, null, 0);
+            srv.micRouteWaitMs = 150L;
+            srv.micRouteFuseTimeoutMs = 60L;
+            srv.pollStepMs = 5L;
+            srv.setTestHooks(fakeProxy, HicarBridgeTest.class.getClassLoader());
+            srv.start();
+            int port = srv.getBoundPort();
+
+            // 1. Strict whitelist: reject 167/112/120 with HTTP 403 before touching DSIAudioManagement
+            String bad167 = httpGetLocal(port, "/mic/route?op=start&conn=167");
+            check(bad167.indexOf("403 Forbidden") >= 0, "conn=167 must be rejected 403, got " + bad167);
+            String bad112 = httpGetLocal(port, "/mic/route?op=start&conn=112");
+            check(bad112.indexOf("403 Forbidden") >= 0, "conn=112 must be rejected 403, got " + bad112);
+            String bad120 = httpGetLocal(port, "/mic/route?op=start&conn=120");
+            check(bad120.indexOf("403 Forbidden") >= 0, "conn=120 must be rejected 403, got " + bad120);
+            check(fakeProxy.getServiceCount == 0 && srv.getMicRouteRejectCount() == 3L,
+                "forbidden mic conns must not bind DSIAudioManagement");
+
+            // 2. start(169) calls requestConnection(169,0,0) and NEVER fadeToConnection!
+            String ok169 = httpGetLocal(port, "/mic/route?op=start&conn=169");
+            check(ok169.indexOf("200 OK") >= 0 && httpBody(ok169).indexOf("OK: mic_route active conn=169 confirmed=true") == 0,
+                "start 169 must confirm, got " + ok169);
+            check(srv.isMicRouteHeld() && srv.getMicRouteConn() == 169, "micRoute held=169");
+            check(fakeAm.calls.contains("req:169,0,0"), "must invoke req:169,0,0");
+            check(!fakeAm.calls.contains("fade:169,0"), "PURE uplink MUST NEVER call fadeToConnection(169)!");
+
+            // 3. Idempotent reuse
+            int reqCountBefore = fakeAm.calls.size();
+            String reuse = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=169"));
+            check(reuse.indexOf("OK: mic_route reused conn=169") == 0, "reuse 169, got " + reuse);
+            check(fakeAm.calls.size() == reqCountBefore, "reuse must not send duplicate DSI req");
+
+            // 4. Switching 169 -> 159 releases old 169 first
+            String sw159 = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=159"));
+            check(sw159.indexOf("OK: mic_route active conn=159 confirmed=true") == 0, "switch 159, got " + sw159);
+            check(fakeAm.calls.contains("rel:169,0") && fakeAm.calls.contains("req:159,0,0"),
+                "switch must release 169 before requesting 159, calls=" + fakeAm.calls);
+            check(srv.getMicRouteConn() == 159, "held conn must now be 159");
+
+            // 5. stop(159) releases cleanly
+            String st159 = httpBody(httpGetLocal(port, "/mic/route?op=stop&conn=159"));
+            check(st159.indexOf("OK: mic_route released=159") == 0, "stop 159, got " + st159);
+            check(!srv.isMicRouteHeld() && srv.getMicRouteConn() == -1, "cleared after stop");
+
+            // 6. errorConnection on 113 MUST NOT trigger releaseConnection(113)
+            fakeAm.calls.clear();
+            fakeAm.failMicConn = 113;
+            String err113 = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=113"));
+            check(err113.indexOf("ERR: mic_route errConn=113 code=2") == 0, "err 113 reported, got " + err113);
+            check(!srv.isMicRouteHeld(), "failed mic route must not stay held");
+            check(!fakeAm.calls.contains("rel:113,0"), "failed req must NEVER call releaseConnection(113)");
+
+            // 7. 50s safety fuse (tuned to 60ms) releases stuck mic route automatically
+            fakeAm.calls.clear();
+            String ok113 = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=113"));
+            check(ok113.indexOf("OK: mic_route active conn=113") == 0, "start 113 ok, got " + ok113);
+            srv.setMicRouteSinceMsForTest(System.currentTimeMillis() - 100L);
+            check(srv.checkMicRouteFuseOnce(), "fuse must fire when held >= limit");
+            check(!srv.isMicRouteHeld() && srv.getMicRouteFuseCount() == 1L && fakeAm.calls.contains("rel:113,0"),
+                "fuse must release conn=113 cleanly");
+
+            // 8. Status JSON includes micRoute fields
+            String stJson = httpBody(httpGetLocal(port, "/audio/status"));
+            check(stJson.indexOf("\"micRouteHeld\":false") >= 0 && stJson.indexOf("\"micRouteFuse\":1") >= 0,
+                "status json must report micRoute counters, got " + stJson);
+
+            // 9. Yield (409) during active call conn=162
+            fakeAm.listener.updateActiveConnection(162, 0, 1);
+            String yld = httpGetLocal(port, "/mic/route?op=start&conn=169");
+            check(yld.indexOf("409 Conflict") >= 0, "must yield during active call 162, got " + yld);
+        } finally {
+            if (srv != null) srv.stop();
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
         testTouchZoneAndBottomBar();
         testCrossUserEmergencyPanicFallback();
@@ -3731,6 +3817,7 @@ public final class HicarBridgeTest {
         testV20WirelessPairingHttpEndpoints();
         testV20ReadOnlyDsiBluetoothWakeupUdp();
         testIssue3BigTileInteractiveAndPromote();
+        testIssue3MicRouteController();
         System.out.println("ALL HicarBridgeTest CHECKS PASSED (" + passed + " assertions)!");
     }
 }
