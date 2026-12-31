@@ -1,7 +1,28 @@
-Issue #3 & #1 combined EXPERIMENTAL test package (v2.0.12-issue3-r10). Not a formal release. Do not merge into main.
-Base: test/issue3 (bae854b, v2.0.12-issue3-r9).
+Issue #3 & #1 combined EXPERIMENTAL test package (v2.0.12-issue3-r11). Not a formal release. Do not merge into main.
+Base: test/issue3 (f06f411, v2.0.12-issue3-r10).
 
-CHANGES in v2.0.12-issue3-r10 (NOT yet real-car verified; built for LittonPeng r9 retest):
+CHANGES in v2.0.12-issue3-r11 (NOT yet real-car verified; built for LittonPeng r10 retest):
+  1. Enable OEM BT HFP passthrough by default (src/hicar_audio.c):
+     - Log evidence (hicar_logs_20261231_01.zip, r10):
+       * /mnt/persist_new/vw_hicar/ only contained code17_rotated_id, trust.json, and
+         trust.json.bak_code17 (NO no_session_hfp_yield flag).
+       * Both sessions ran "hfp_yield(session) Tier1a DSIBluetooth disconnectService mac=***7A:A3
+         mask=0x2" -> act=0x10022 -> 0x10000 (hfp=none), disconnecting OEM BT HFP.
+       * During the cellular call (00:05:38~00:07:17, callState=2, ~99s), phone sent zero USB call
+         downlink (tel=0, tel_KB=0, call_rx=0, tpeak=0) and tore down mic1 after ~7.4s (00:05:47),
+         forcing call audio onto the phone mic and speaker.
+     - au_hfp_passthrough_enabled() now defaults to true (keeps OEM BT HFP connected across HiCar
+       sessions and skips call-edge hfp_yield when call_voice_rx_frames < HICAR_AUDIO_CALL_TEL_MIN_FRAMES).
+     - Escape hatch to restore legacy session-level HFP yield:
+       touch /tmp/hicar_force_session_hfp_yield (or /mnt/persist_new/vw_hicar/force_session_hfp_yield).
+     - Does NOT touch already-verified fixes: XiaoYi :6036/mic/route (peak up to 30000 in r10),
+       touch anti-double-tap state machine, WeChat/VoIP unmute, STS code=17 rotation, fullscreen [59,16].
+     - Note on missing phone icon: DMSDP DeviceInfo (101, 377 B), ServiceReq (104, mask=0x0000031F),
+       ServiceInfo (102: display1/speaker1/mic1), and virtualModem (type=523) are unchanged from r4..r10.
+       No icon/service declaration was removed in r9/r10. Keeping OEM BT HFP connected addresses the
+       OEM BT phone side; if the phone icon is still missing inside HiCar UI, further photo/info is needed.
+
+CHANGES retained from v2.0.12-issue3-r10 (real-car verified by LittonPeng on r10):
   1. Built-in :6036/mic/route endpoint & daemon port fix (fixes XiaoYi peak=0 when no :6039 service is installed):
      - Log evidence (hicar_logs_20261230_01.zip, r9): all 5 XiaoYi activations logged
        "MIC route start dev=/dev/snd/MIC6 conn=169 via :6039 -> http=-1 ok=0 resp=<empty>",

@@ -435,8 +435,8 @@ static void test_audio(void) {
     assert(HICAR_PF_PORT_CTRL_TCP == 7201u);
     assert(HICAR_PF_PORT_EXLAP_TCP == 25010u);
     assert(HICAR_PF_PORT_SPEAKER_UDP_1 == 7203u);
-    assert(strcmp(HICAR_DAEMON_VERSION, "2.0.12-issue3-r10") == 0);
-    assert(strcmp(HICAR_VERSION, "2.0.12-issue3-r10") == 0);
+    assert(strcmp(HICAR_DAEMON_VERSION, "2.0.12-issue3-r11") == 0);
+    assert(strcmp(HICAR_VERSION, "2.0.12-issue3-r11") == 0);
     assert(strcmp(HICAR_DEFAULT_WIRELESS_PIN, "123456") == 0);
     assert(strcmp(HICAR_FLAG_QUIET, "/tmp/hicar_probe_quiet") == 0);
 
@@ -454,7 +454,21 @@ static void test_audio(void) {
     assert(ast.focus_held == 1 && ast.focus_port == 6036 && ast.active_conn == 167);
     assert(env.port_6036_calls == 1 && env.port_6030_calls == 0);
 
-    /* Late-arrival BT HFP armed -> restore on exit (strictly :6036, zero :6030 calls) */
+    /* r11 default: OEM BT HFP passthrough is ON -> skips session & call-edge hfp_yield when call_voice_rx == 0 */
+    hicar_audio_session_hfp_yield(au);
+    hicar_audio_drive_session_hfp_yield_sync(au);
+    hicar_audio_get_stats(au, &ast);
+    assert(ast.session_hfp_armed == 0 && ast.tel_hfp_yield_reqs == 0 && env.port_6030_calls == 0);
+
+    hicar_audio_set_call_session_active(au, true);
+    hicar_audio_on_vehicle_audio_state(au, 104, 167);
+    hicar_audio_drive_tel_probe_sync(au);
+    assert(env.hfp_yield_call_calls == 0 && env.port_6030_calls == 0);
+    hicar_audio_on_call_ended(au);
+    hicar_audio_on_vehicle_audio_state(au, 167, 167);
+
+    /* Explicit force-yield override (-1): verifies legacy :6036/audio/hfp_yield?mode=session/call & restore */
+    hicar_audio_set_hfp_passthrough_override(au, -1);
     hicar_audio_session_hfp_yield(au);
     hicar_audio_drive_session_hfp_yield_sync(au);
     hicar_audio_get_stats(au, &ast);
@@ -482,6 +496,7 @@ static void test_audio(void) {
     hicar_audio_on_call_ended(au);
     hicar_audio_drive_hfp_restore_sync(au);
     assert(env.hfp_restore_calls == 2 && env.port_6030_calls == 0);
+    hicar_audio_set_hfp_passthrough_override(au, 0);
 
     /* Release focus -> releases on :6036 */
     hicar_audio_focus_end(au);
@@ -984,8 +999,8 @@ def main():
             print(p.stdout, end="", flush=True)
             if p.stderr:
                 print(p.stderr, end="", file=sys.stderr, flush=True)
-            if p.returncode == 0 and "2.0.12-issue3-r10" not in p.stdout:
-                print(f"\n[FAIL] {name} --version missing '2.0.12-issue3-r10'", file=sys.stderr, flush=True)
+            if p.returncode == 0 and "2.0.12-issue3-r11" not in p.stdout:
+                print(f"\n[FAIL] {name} --version missing '2.0.12-issue3-r11'", file=sys.stderr, flush=True)
                 return 1
         else:
             print(f"[RUN SUITE] {name}", flush=True)

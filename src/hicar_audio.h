@@ -412,6 +412,7 @@ void hicar_audio_on_call_connected(hicar_audio_t *ctx);
 void hicar_audio_on_call_ended(hicar_audio_t *ctx);
 void hicar_audio_session_hfp_yield(hicar_audio_t *ctx);
 void hicar_audio_session_hfp_restore(hicar_audio_t *ctx);
+void hicar_audio_set_hfp_passthrough_override(hicar_audio_t *ctx, int mode);
 void hicar_audio_set_use_tel6(hicar_audio_t *ctx, bool enable);
 void hicar_audio_tick(hicar_audio_t *ctx, uint64_t now_ms);
 

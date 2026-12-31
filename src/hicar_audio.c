@@ -633,6 +633,7 @@ struct hicar_audio {
     int             session_hfp_yielded;   /* 1 if session-scoped Tier1 BT HFP yield is active */
     int             session_hfp_armed;     /* 1 if :6036 armed late-arrival BT HFP guard (needs restore to disarm!) */
     int             tel_hfp_restore_req;   /* 1 to invoke :6036/audio/hfp_restore on worker */
+    int             hfp_passthrough_override; /* 0=default/flag (ON in r11), >0=force ON, <0=force OFF */
     int             tel_conflict_warned;   /* 1 once user-actionable HFP conflict WARN emitted */
     int             overlay_hold_frames;   /* short release tail (~80ms) to avoid choppy ducking between words */
     int             overlay_ducking_active;
@@ -1986,10 +1987,27 @@ static void au_eval_call_route_locked(hicar_audio_t *ctx, uint64_t now_m) {
 }
 
 /* Session-scoped Tier 1 BT HFP temporary yield on HiCar foreground entry (mirrors OEM CarPlay;
- * NEVER deletes BT pairing and NEVER touches DSI entertainment focus). */
-static bool au_hfp_passthrough_enabled(void) {
-    return au_flag_exists(HICAR_AUDIO_NO_SESS_HFP_PATH) ||
-           au_flag_exists("/mnt/persist_new/vw_hicar/no_session_hfp_yield");
+ * NEVER deletes BT pairing and NEVER touches DSI entertainment focus).
+ * r11 default: OEM BT HFP passthrough is ON so HiCar 15.2.x cellular calls (call_rx=0, tel=0)
+ * keep OEM BT HFP (conn=106) connected for car mic/speaker. Escape hatch:
+ * touch /tmp/hicar_force_session_hfp_yield or /mnt/persist_new/vw_hicar/force_session_hfp_yield. */
+#define HICAR_AUDIO_FORCE_SESS_HFP_PATH    "/tmp/hicar_force_session_hfp_yield"
+#define HICAR_AUDIO_FORCE_SESS_HFP_PERSIST "/mnt/persist_new/vw_hicar/force_session_hfp_yield"
+#define HICAR_AUDIO_NO_SESS_HFP_PERSIST    "/mnt/persist_new/vw_hicar/no_session_hfp_yield"
+
+static bool au_hfp_passthrough_enabled(const hicar_audio_t *ctx) {
+    if (ctx && ctx->hfp_passthrough_override != 0) {
+        return (ctx->hfp_passthrough_override > 0);
+    }
+    if (au_flag_exists(HICAR_AUDIO_FORCE_SESS_HFP_PATH) ||
+        au_flag_exists(HICAR_AUDIO_FORCE_SESS_HFP_PERSIST)) {
+        return false;
+    }
+    if (au_flag_exists(HICAR_AUDIO_NO_SESS_HFP_PATH) ||
+        au_flag_exists(HICAR_AUDIO_NO_SESS_HFP_PERSIST)) {
+        return true;
+    }
+    return true;
 }
 
 static void do_session_hfp_yield_sync(hicar_audio_t *ctx) {
@@ -1999,7 +2017,7 @@ static void do_session_hfp_yield_sync(hicar_audio_t *ctx) {
     au_mutex_unlock(&ctx->mx);
 
     if (already) return;
-    if (au_hfp_passthrough_enabled()) {
+    if (au_hfp_passthrough_enabled(ctx)) {
         au_log("Session BT HFP yield skipped (HFP passthrough enabled)");
         return;
     }
@@ -2058,7 +2076,7 @@ static void do_tel_focus_probe_sync(hicar_audio_t *ctx) {
 
     /* ---- DEFAULT MODE A PATH (!use_tel6): yield HFP directly into live-verified MPL8/167 ---- */
     if (!use_tel6) {
-        if (au_hfp_passthrough_enabled()) {
+        if (au_hfp_passthrough_enabled(ctx)) {
             au_mutex_lock(&ctx->mx);
             uint32_t vr = ctx->call_voice_rx_frames;
             ctx->call_route_mode = HICAR_CALL_ROUTE_HFP_YIELD;
@@ -4757,6 +4775,13 @@ void hicar_audio_session_hfp_restore(hicar_audio_t *ctx) {
         pthread_cond_signal(&ctx->cv);
 #endif
     }
+    au_mutex_unlock(&ctx->mx);
+}
+
+void hicar_audio_set_hfp_passthrough_override(hicar_audio_t *ctx, int mode) {
+    if (!ctx) return;
+    au_mutex_lock(&ctx->mx);
+    ctx->hfp_passthrough_override = (mode > 0) ? 1 : ((mode < 0) ? -1 : 0);
     au_mutex_unlock(&ctx->mx);
 }
 
