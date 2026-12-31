@@ -2305,7 +2305,7 @@ int main(void) {
 
     printf("================ touareg-hicar v%s Wireless+Dual-Mode E2E ================\n",
            HICAR_DAEMON_VERSION);
-    E2E_CHECK(strcmp(HICAR_DAEMON_VERSION, "2.0.12-issue3-r11") == 0, "Version must be 2.0.12-issue3-r11");
+    E2E_CHECK(strcmp(HICAR_DAEMON_VERSION, "2.0.12-issue3-r12") == 0, "Version must be 2.0.12-issue3-r12");
 
     suite1_late_bcm0_gate_and_power_guard();
     suites2_3_4_passive_active_and_3x_reconnect();

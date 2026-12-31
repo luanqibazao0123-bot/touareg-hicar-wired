@@ -3500,6 +3500,9 @@ static void *playback_worker_main(void *arg) {
 #define HICAR_AUDIO_MIC_ROUTE_CONN_MIC6  169
 #define HICAR_AUDIO_MIC_ROUTE_CONN_MIC3  159
 #define HICAR_AUDIO_NO_MIC_ROUTE_PATH    "/tmp/hicar_no_mic_route"
+#define HICAR_AUDIO_MIC_ROUTE_RENEW_MS   15000u  /* Keepalive < :6036 50s fuse timeout */
+#define HICAR_AUDIO_MIC_ROUTE_RETRY_MS   3000u   /* Backoff for !confirmed / dropped / all-zero heal */
+#define HICAR_AUDIO_MIC_ZERO_BLOCKS_TH   150u    /* ~3s @ 20ms blocks strictly peak==0 */
 
 static int au_mic_route_conn_for_dev(const char *dev) {
     if (!dev || !dev[0]) return 0;
@@ -3516,7 +3519,15 @@ static bool au_mic_route_resp_ok(int code, const char *resp) {
     return false;
 }
 
-static int au_mic_route_start_qnx(hicar_audio_t *ctx, const char *dev) {
+static bool au_mic_route_resp_confirmed(int code, const char *resp) {
+    if (!au_mic_route_resp_ok(code, resp)) return false;
+    if (strstr(resp, "confirmed=false") != NULL) return false;
+    return true;
+}
+
+static int au_mic_route_req_qnx(hicar_audio_t *ctx, const char *dev, const char *reason,
+                                int timeout_ms, bool *out_confirmed) {
+    if (out_confirmed) *out_confirmed = false;
     if (!ctx || au_flag_exists(HICAR_AUDIO_NO_MIC_ROUTE_PATH)) {
         return 0;
     }
@@ -3526,15 +3537,28 @@ static int au_mic_route_start_qnx(hicar_audio_t *ctx, const char *dev) {
     char path[96];
     char resp[256];
     snprintf(path, sizeof(path), "/mic/route?op=start&conn=%d", conn);
-    int code = au_ctx_http_get(ctx, HICAR_AUDIO_MIC_ROUTE_PORT, path, resp, sizeof(resp), 1200);
+    int code = au_ctx_http_get(ctx, HICAR_AUDIO_MIC_ROUTE_PORT, path, resp, sizeof(resp), timeout_ms);
     au_strip_crlf(resp);
     bool ok = au_mic_route_resp_ok(code, resp);
-    au_log("MIC route start dev=%s conn=%d via :%d -> http=%d ok=%d resp=%s",
-           dev, conn, HICAR_AUDIO_MIC_ROUTE_PORT, code, ok ? 1 : 0, resp[0] ? resp : "<empty>");
-    if (ok) {
-        au_sleep_ms(30);
+    bool confirmed = au_mic_route_resp_confirmed(code, resp);
+    au_log("MIC route %s dev=%s conn=%d via :%d -> http=%d ok=%d confirmed=%d resp=%s",
+           reason ? reason : "start", dev, conn, HICAR_AUDIO_MIC_ROUTE_PORT,
+           code, ok ? 1 : 0, confirmed ? 1 : 0, resp[0] ? resp : "<empty>");
+    if (out_confirmed) *out_confirmed = confirmed;
+    if (code == 409) {
+        return -409;
     }
     return ok ? conn : 0;
+}
+
+static int au_mic_route_start_qnx(hicar_audio_t *ctx, const char *dev, bool *out_confirmed) {
+    bool confirmed = false;
+    int rc = au_mic_route_req_qnx(ctx, dev, "start", 1200, &confirmed);
+    if (out_confirmed) *out_confirmed = confirmed;
+    if (rc > 0 && confirmed) {
+        au_sleep_ms(30);
+    }
+    return (rc > 0) ? rc : 0;
 }
 
 static void au_mic_route_stop_qnx(hicar_audio_t *ctx, int conn) {
@@ -3553,6 +3577,9 @@ static void *mic_capture_worker_main(void *arg) {
     au_boost_thread_prio_qnx(2, "mic");
     snd_pcm_t *pcm = NULL;
     int mic_route_conn = 0;
+    bool mic_route_confirmed = false;
+    uint64_t last_route_ms = 0u;
+    uint32_t zero_blocks = 0u;
 
     if (load_alsa_api() != 0 || !g_alsa.plugin_read) {
         au_log("WARN MIC capture unavailable (libasound missing plugin_read)");
@@ -3561,7 +3588,8 @@ static void *mic_capture_worker_main(void *arg) {
 
     char opened_dev[64];
     snprintf(opened_dev, sizeof(opened_dev), "%s", ctx->mic_dev);
-    mic_route_conn = au_mic_route_start_qnx(ctx, opened_dev);
+    last_route_ms = au_ctx_now_ms(ctx);
+    mic_route_conn = au_mic_route_start_qnx(ctx, opened_dev, &mic_route_confirmed);
     int rc = g_alsa.open_name(&pcm, opened_dev, SND_PCM_OPEN_CAPTURE);
     if ((rc < 0 || !pcm) && strcmp(opened_dev, HICAR_AUDIO_MIC_FALLBACK_DEV) != 0) {
         au_log("WARN open MIC %s failed rc=%d -> falling back to %s",
@@ -3569,16 +3597,19 @@ static void *mic_capture_worker_main(void *arg) {
         if (mic_route_conn > 0) {
             au_mic_route_stop_qnx(ctx, mic_route_conn);
             mic_route_conn = 0;
+            mic_route_confirmed = false;
         }
         snprintf(opened_dev, sizeof(opened_dev), "%s", HICAR_AUDIO_MIC_FALLBACK_DEV);
-        mic_route_conn = au_mic_route_start_qnx(ctx, opened_dev);
+        last_route_ms = au_ctx_now_ms(ctx);
+        mic_route_conn = au_mic_route_start_qnx(ctx, opened_dev, &mic_route_confirmed);
         rc = g_alsa.open_name(&pcm, opened_dev, SND_PCM_OPEN_CAPTURE);
     }
     if (rc < 0 || !pcm) {
         au_log("ERR open MIC %s failed rc=%d", opened_dev, rc);
         goto cleanup;
     }
-    au_log("MIC capture ready dev=%s route_conn=%d", opened_dev, mic_route_conn);
+    au_log("MIC capture ready dev=%s route_conn=%d confirmed=%d",
+           opened_dev, mic_route_conn, mic_route_confirmed ? 1 : 0);
 
     snd_pcm_channel_info_t ci;
     memset(&ci, 0, sizeof(ci));
@@ -3619,7 +3650,47 @@ static void *mic_capture_worker_main(void *arg) {
     while (!ctx->mic_stop) {
         ssize_t n = g_alsa.plugin_read(pcm, buf, want_bytes);
         if (n > 0) {
+            int blk_peak = au_compute_pcm_peak((const int16_t *)buf, (size_t)n / 2u);
+            if (blk_peak == 0) {
+                if (zero_blocks < HICAR_AUDIO_MIC_ZERO_BLOCKS_TH) {
+                    zero_blocks++;
+                }
+            } else {
+                zero_blocks = 0u;
+            }
             au_mic_emit_pcm_block(ctx, buf, (size_t)n);
+
+            if (!au_flag_exists(HICAR_AUDIO_NO_MIC_ROUTE_PATH) &&
+                au_mic_route_conn_for_dev(opened_dev) > 0) {
+                uint64_t now_m = au_ctx_now_ms(ctx);
+                uint64_t elapsed = (now_m >= last_route_ms) ? (now_m - last_route_ms) : 0u;
+                bool need_renew = (mic_route_conn > 0 && mic_route_confirmed &&
+                                   elapsed >= HICAR_AUDIO_MIC_ROUTE_RENEW_MS);
+                bool need_retry = ((mic_route_conn <= 0 || !mic_route_confirmed) &&
+                                   elapsed >= HICAR_AUDIO_MIC_ROUTE_RETRY_MS);
+                bool need_zero_heal = (zero_blocks >= HICAR_AUDIO_MIC_ZERO_BLOCKS_TH &&
+                                       elapsed >= HICAR_AUDIO_MIC_ROUTE_RETRY_MS);
+                if (need_renew || need_retry || need_zero_heal) {
+                    const char *why = need_zero_heal ? "zero_heal"
+                                    : (need_retry ? "retry" : "renew");
+                    bool new_conf = false;
+                    last_route_ms = now_m;
+                    int rconn = au_mic_route_req_qnx(ctx, opened_dev, why, 600, &new_conf);
+                    if (rconn > 0) {
+                        mic_route_conn = rconn;
+                        mic_route_confirmed = new_conf;
+                    } else if (rconn == -409) {
+                        mic_route_conn = 0;
+                        mic_route_confirmed = false;
+                    } else {
+                        mic_route_conn = 0;
+                        mic_route_confirmed = false;
+                    }
+                    if (need_zero_heal) {
+                        zero_blocks = 0u;
+                    }
+                }
+            }
         } else {
             snd_pcm_channel_status_t st;
             memset(&st, 0, sizeof(st));

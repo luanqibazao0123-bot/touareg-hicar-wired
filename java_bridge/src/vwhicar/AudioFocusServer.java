@@ -163,6 +163,7 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
 
     /* Pure uplink MIC route tracking (conn=169 MIC6 / 159 MIC3 / 113 SDS_UL -> MS_PH_UL) */
     private volatile boolean micRouteHeld = false;
+    private volatile boolean micRouteConfirmed = false;
     private volatile int micRouteConn = -1;
     private volatile long micRouteSinceMs = 0L;
     private volatile int lastMicStartConn = -1;
@@ -800,6 +801,7 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
         sb.append(",\"forceRelOk\":").append(forceReleaseOkCount);
         sb.append(",\"stuckAnnHeals\":").append(stuckAnnHealCount);
         sb.append(",\"micRouteHeld\":").append(micRouteHeld);
+        sb.append(",\"micRouteConfirmed\":").append(micRouteConfirmed);
         sb.append(",\"micRouteConn\":").append(micRouteConn);
         sb.append(",\"micRouteStart\":").append(micRouteStartCount);
         sb.append(",\"micRouteStop\":").append(micRouteStopCount);
@@ -1419,6 +1421,7 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
                 lastStopConn = c;
                 if (micRouteHeld && c == micRouteConn) {
                     micRouteHeld = false;
+                    micRouteConfirmed = false;
                     micRouteConn = -1;
                     micRouteSinceMs = 0L;
                 }
@@ -1436,6 +1439,12 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
                 if (isAllowedMicConn(c)) {
                     lastMicErrConn = c;
                     lastMicErrCode = err;
+                    if (micRouteHeld && c == micRouteConn) {
+                        micRouteHeld = false;
+                        micRouteConfirmed = false;
+                        micRouteConn = -1;
+                        micRouteSinceMs = 0L;
+                    }
                 }
                 lastEvent = "errConn(" + c + ",code=" + err + ")";
                 ProbeLog.log("[AF6036] CB errorConnection conn=" + c + " err=" + err);
@@ -2150,6 +2159,7 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
     }
 
     boolean isMicRouteHeld() { return micRouteHeld; }
+    boolean isMicRouteConfirmed() { return micRouteConfirmed; }
     int getMicRouteConn() { return micRouteConn; }
     long getMicRouteStartCount() { return micRouteStartCount; }
     long getMicRouteStopCount() { return micRouteStopCount; }
@@ -2180,7 +2190,7 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
                 ProbeLog.log("[AF6036] mic_route conn=" + conn + " YIELDED to activeConn=" + curAct);
                 return "ERR: mic_route yield activeConn=" + curAct;
             }
-            if (micRouteHeld && micRouteConn == conn) {
+            if (micRouteHeld && micRouteConn == conn && micRouteConfirmed) {
                 micRouteSinceMs = System.currentTimeMillis();
                 if (httpStatusOut != null && httpStatusOut.length > 0) httpStatusOut[0] = 200;
                 return "OK: mic_route reused conn=" + conn;
@@ -2188,6 +2198,7 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
             if (micRouteHeld && micRouteConn > 0 && micRouteConn != conn && mRelConn != null) {
                 int oldC = micRouteConn;
                 micRouteHeld = false;
+                micRouteConfirmed = false;
                 micRouteConn = -1;
                 micRouteSinceMs = 0L;
                 try {
@@ -2219,6 +2230,10 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
             }
             if (lastMicErrConn == conn && lastMicErrCode != 0) {
                 // NEVER call releaseConnection when requestConnection failed with errCode != 0
+                micRouteHeld = false;
+                micRouteConfirmed = false;
+                micRouteConn = -1;
+                micRouteSinceMs = 0L;
                 lastEvent = "micErr(" + conn + "," + lastMicErrCode + ")";
                 ProbeLog.log("[AF6036] mic_route conn=" + conn + " errorConnection err=" + lastMicErrCode);
                 if (httpStatusOut != null && httpStatusOut.length > 0) httpStatusOut[0] = 200;
@@ -2226,6 +2241,7 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
             }
             boolean confirmed = (lastMicStartConn == conn);
             micRouteHeld = true;
+            micRouteConfirmed = confirmed;
             micRouteConn = conn;
             micRouteSinceMs = System.currentTimeMillis();
             lastEvent = "micRoute(" + conn + ")";
@@ -2245,6 +2261,7 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
             }
             int rel = micRouteConn;
             micRouteHeld = false;
+            micRouteConfirmed = false;
             micRouteConn = -1;
             micRouteSinceMs = 0L;
             if (!bound || amSvc == null || mRelConn == null) {

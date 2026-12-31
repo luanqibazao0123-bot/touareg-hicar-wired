@@ -1,7 +1,41 @@
-Issue #3 & #1 combined EXPERIMENTAL test package (v2.0.12-issue3-r11). Not a formal release. Do not merge into main.
-Base: test/issue3 (f06f411, v2.0.12-issue3-r10).
+Issue #3 & #1 combined EXPERIMENTAL test package (v2.0.12-issue3-r12). Not a formal release. Do not merge into main.
+Base: test/issue3 (9a32794, v2.0.12-issue3-r11).
 
-CHANGES in v2.0.12-issue3-r11 (NOT yet real-car verified; built for LittonPeng r10 retest):
+CHANGES in v2.0.12-issue3-r12 (NOT yet real-car verified; built for LittonPeng r11 retest):
+  1. Fix mic1 uplink dying after 50s (WeChat video call: "I can hear them, they cannot hear me"):
+     - Log evidence (hicar_logs_20261231_02.zip, r11):
+       * Call #3 (00:08:53 ~ 00:10:21): mic_route conn=169 started confirmed=true at +527.534s,
+         uplink peak was healthy up to 30000 for ~51.6s.
+       * At +579.174s: "[AF6036] WARN mic_route conn=169 held 51640ms >= fuse 50000ms -> auto releasing"
+         followed by "mic_route released conn=169 reason=fuse" and "CB stopConnection conn=169".
+       * From 00:09:47.285 to 00:10:20.293 (~34s until hangup), MIC uplink stats stayed at peak=0
+         while MPL8 downlink conn=167 remained active (focus=1 muted=0 peak=18944..22424).
+       * Hangup stop returned "OK: mic_route noop".
+     - Fix (src/hicar_audio.c):
+       * Added periodic :6036/mic/route?op=start lease keepalive every 15s (well inside the 50s
+         safety fuse) inside mic_capture_worker_main().
+       * Added automatic retry/self-heal (3s backoff) when confirmed=false, route dropped/not held,
+         or capture sees >=150 consecutive strictly-zero blocks (~3s @ 20ms).
+       * Handles 409 yield cleanly without issuing spurious stopConnection against CarPlay/TTS.
+       * Keeps the 50s safety fuse intact so a crashed daemon never locks the car microphone.
+  2. Fix unconfirmed mic_route (confirmed=false) sticking in reused fast-path:
+     - Log evidence (hicar_logs_20261231_02.zip, r11):
+       * Call #1 (00:02:04 ~ 00:02:16): concurrent conn=106 triggered CB stopConnection conn=169;
+         /mic/route?op=start&conn=169 returned "confirmed=false" yet AudioFocusServer still set
+         micRouteHeld=true and src/hicar_audio.c treated it as ok=1, leaving peak=0 for 10s.
+     - Fix (java_bridge/src/vwhicar/AudioFocusServer.java):
+       * Track micRouteConfirmed separately; only allow the "reused" fast-path when
+         micRouteHeld && micRouteConn == conn && micRouteConfirmed.
+       * Clear micRouteHeld/micRouteConfirmed/micRouteConn on stopConnection, errorConnection,
+         stopMicRoute, and conn switch; expose micRouteConfirmed in /audio/status JSON.
+       * Note: During the earlier 00:05:52~00:06:34 callState=2 segment after video apps
+         (com.phoenix.read.next / com.tencent.hm.news), the phone did not open a new mic1 session;
+         if the phone itself does not request mic1 after app switching, car-side cannot force it.
+  3. Does NOT touch already-verified fixes: OEM BT HFP passthrough (r11), XiaoYi :6036/mic/route (r10),
+     touch anti-double-tap (r10), WeChat/VoIP downlink unmute (r8), STS code=17 rotation (r6),
+     fullscreen [59,16] (r6).
+
+CHANGES retained from v2.0.12-issue3-r11 (phone BT option verified by LittonPeng on r11):
   1. Enable OEM BT HFP passthrough by default (src/hicar_audio.c):
      - Log evidence (hicar_logs_20261231_01.zip, r10):
        * /mnt/persist_new/vw_hicar/ only contained code17_rotated_id, trust.json, and

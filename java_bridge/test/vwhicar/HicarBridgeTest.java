@@ -1734,6 +1734,7 @@ public final class HicarBridgeTest {
         int curEntConn = 21;
         boolean failNext167 = false;
         int failMicConn = -1;
+        int suppressStartMicConn = -1;
         boolean pauseNext168 = false;
         boolean startOnlyNoFade168 = false;
         boolean hfpBlocked104 = false;
@@ -1781,6 +1782,9 @@ public final class HicarBridgeTest {
             if (failMicConn == conn) {
                 failMicConn = -1;
                 listener.errorConnection(conn, amp, 2);
+                return;
+            }
+            if (suppressStartMicConn == conn) {
                 return;
             }
             if (pauseNext168 && conn == 168) {
@@ -3777,8 +3781,52 @@ public final class HicarBridgeTest {
 
             // 8. Status JSON includes micRoute fields
             String stJson = httpBody(httpGetLocal(port, "/audio/status"));
-            check(stJson.indexOf("\"micRouteHeld\":false") >= 0 && stJson.indexOf("\"micRouteFuse\":1") >= 0,
+            check(stJson.indexOf("\"micRouteHeld\":false") >= 0
+                && stJson.indexOf("\"micRouteConfirmed\":false") >= 0
+                && stJson.indexOf("\"micRouteFuse\":1") >= 0,
                 "status json must report micRoute counters, got " + stJson);
+
+            // 8b. r12: Lease renewal refreshes micRouteSinceMs and prevents 50s fuse during long calls
+            fakeAm.calls.clear();
+            String long169 = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=169"));
+            check(long169.indexOf("OK: mic_route active conn=169 confirmed=true") == 0,
+                "start 169 for lease renew test, got " + long169);
+            srv.setMicRouteSinceMsForTest(System.currentTimeMillis() - 40L);
+            String renew169 = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=169"));
+            check(renew169.indexOf("OK: mic_route reused conn=169") == 0,
+                "renew 169 must reuse confirmed route, got " + renew169);
+            check(!srv.checkMicRouteFuseOnce(), "renewed mic route must not trip fuse immediately");
+            check(srv.isMicRouteHeld() && srv.isMicRouteConfirmed() && srv.getMicRouteConn() == 169,
+                "renewed route must remain held and confirmed");
+
+            // 8c. r12: External stopConnection(169) clears held/confirmed so next start re-requests DSI
+            fakeAm.calls.clear();
+            fakeAm.listener.stopConnection(169, 0);
+            check(!srv.isMicRouteHeld() && !srv.isMicRouteConfirmed() && srv.getMicRouteConn() == -1,
+                "stopConnection(169) must clear held/confirmed state");
+            String recover169 = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=169"));
+            check(recover169.indexOf("OK: mic_route active conn=169 confirmed=true") == 0
+                && fakeAm.calls.contains("req:169,0,0"),
+                "start after stopConnection(169) must re-request DSI, got " + recover169);
+            check(httpBody(httpGetLocal(port, "/mic/route?op=stop&conn=169")).indexOf("OK: mic_route released=169") == 0,
+                "cleanup stop 169 after recover");
+
+            // 8d. r12: Unconfirmed route (confirmed=false) must NOT hit reused fast-path on retry
+            fakeAm.calls.clear();
+            fakeAm.suppressStartMicConn = 169;
+            String unconf = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=169"));
+            check(unconf.indexOf("OK: mic_route active conn=169 confirmed=false") == 0,
+                "suppressed start must return confirmed=false, got " + unconf);
+            check(srv.isMicRouteHeld() && !srv.isMicRouteConfirmed(),
+                "unconfirmed route must stay held=true for fuse safety but confirmed=false");
+            fakeAm.calls.clear();
+            fakeAm.suppressStartMicConn = -1;
+            String reconf = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=169"));
+            check(reconf.indexOf("OK: mic_route active conn=169 confirmed=true") == 0
+                && fakeAm.calls.contains("req:169,0,0"),
+                "retry after confirmed=false must re-invoke req:169,0,0, got " + reconf);
+            check(srv.isMicRouteConfirmed(), "retry must flip micRouteConfirmed=true");
+            httpGetLocal(port, "/mic/route?op=stop&conn=169");
 
             // 9. Yield (409) during active call conn=162
             fakeAm.listener.updateActiveConnection(162, 0, 1);
