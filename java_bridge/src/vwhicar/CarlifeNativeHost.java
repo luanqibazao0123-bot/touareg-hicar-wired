@@ -674,6 +674,7 @@ final class CarlifeNativeHost {
 
             spiNotifListener = HmiReflect.findNotificationListener(dsiProxy, hmiCl, SPI_SVC_CLS, clsSpiLsn);
             active = true;
+            if (hmiProbe != null) hmiProbe.setVirtualHiCarActive(true);
             display59Confirmed = false;
             activatedAtMs = nowMs;
             stateText = "activating";
@@ -713,6 +714,7 @@ final class CarlifeNativeHost {
         boolean wasActive = active;
         boolean keepPassiveLsn = "yield_real_carplay".equals(reason);
         active = false;
+        if (hmiProbe != null) hmiProbe.setVirtualHiCarActive(false);
         display59Confirmed = false;
         activatedAtMs = 0L;
         startServiceAtMs = 0L;
@@ -2080,7 +2082,11 @@ final class CarlifeNativeHost {
                     confirmDisplay59("setMode+Cm_429C");
                 }
             }
-            ProbeLog.log("[NATIVE59] setMode #" + setModeCount + " (screenOwner=" + reqScreen + ")");
+            ProbeLog.log("[NATIVE59] setMode #" + setModeCount + " (screenOwner=" + reqScreen
+                + " stage=" + ((hmiProbe != null) ? hmiProbe.getStageViewName() : "none")
+                + " vs=" + ((hmiProbe != null) ? hmiProbe.getViewState59() : -1)
+                + " rect=(" + ((hmiProbe != null) ? (hmiProbe.getCrop59X() + "," + hmiProbe.getCrop59Y() + ","
+                    + hmiProbe.getCrop59W() + "x" + hmiProbe.getCrop59H()) : "none") + "))");
         } else if ("responseModeChange".equals(methodName)) {
             if (args != null && args.length >= 2 && args[1] != null) {
                 captureMirroredAppStates(args[1]);
@@ -2092,7 +2098,9 @@ final class CarlifeNativeHost {
             if (grantedScreen == RESOURCEOWNER_DEVICE) {
                 sendCarlifeUpdateVideoAvailable(true);
             }
-            ProbeLog.log("[NATIVE59] responseModeChange (screenOwner=" + grantedScreen + ")");
+            ProbeLog.log("[NATIVE59] responseModeChange (screenOwner=" + grantedScreen
+                + " stage=" + ((hmiProbe != null) ? hmiProbe.getStageViewName() : "none")
+                + " vs=" + ((hmiProbe != null) ? hmiProbe.getViewState59() : -1) + ")");
         } else if ("postButtonEvent".equals(methodName)) {
             if (args != null && args.length >= 2) {
                 int btn = HmiReflect.toInt(args[0], -1);

@@ -2,6 +2,34 @@
 
 本项目所有显著变更均记录于此。版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [2.0.12] - 2026-12-31
+
+整合全部分支优化（`test/issue1-v2.0.12`、`test/issue2-v2.0.12`、`test/issue3`、`test/issue4-v2.0.12`）与 **HiCar 投仪表（SHM V2）文档及实拍图**。
+
+### Added
+- **HiCar 仪表投屏（Display 4 / SHM V2）**：`hicar_cluster_shm` 提供无锁、零阻塞（`<5 μs`）的 `/cluster_h264_shm`（`2,097,184 B`，`"SEQ2"` / `"HC"` / `src=3`）H.264 Annex-B 旁路写入（有线/无线同一套代码路径），与原厂 CarPlay、ICCOA 自动让位；新增 [`docs/cluster-projection.md`](docs/cluster-projection.md) 与实拍图 `docs/media/hicar_cluster_projection.jpg`。默认 `deploy/cluster_map.conf` 保持 `enabled=0` 以保证未装仪表消费端的车机安全，升级时零触碰保留用户既有配置。
+- **内置 `:6036/mic/route` 纯上行路由端点（`VWHicarBridge.jar`）**：新增 `GET /mic/route?op=<start|stop>&conn=<169|159|113>`（严格白名单、`requestConnection` 绝不调用 `fadeToConnection`、通话退让 409、50s 安全熔断、状态上报）。
+- **HarmonyOS 7.0 适配验证**：收录 Pura X Max 典藏版截图（`docs/media/pura-x-max-harmonyos7.svg`）与 `ORICO BTA-508`（`RTL8761B`）蓝牙棒无线说明。
+
+### Fixed
+- **Issue #1 & #3（有线重连 STS `code=17`）**：新增强制 PAKE 重配自愈（`has_pin=true + pin_code`、3 次熔断）与实验性身份轮换 + 精准 `trust` 清理（`/mnt/persist_new/vw_hicar/code17_rotated_id`，禁用开关 `/tmp/hicar_no_code17_id_rotate`），并补充脱敏 `selfVerify` / `digestFp` / `authForm` 诊断日志。
+- **Issue #3 & #4（真全屏显示与重连保持）**：`HmiViewProbe` 归一化 `(395,80,1525x720)`（#4）与 `(423,173,1276x570)`（#3/#1 原厂未补丁 `Cm_429C`）至 `(240,80,1672x748)`；检测到居中缩小框时前置 `[59,16]` 并以车机级粘性标记 `unitHasCenteredCarlifeBox` 在重连时持续保持，弹窗/语音/空调/座椅 PushUp/R 档（`[16,17]`）0ms 让位回 `[16,59]`；默认开启大瓷砖触控（逃生开关 `/tmp/hicar_no_dm_front`、`/tmp/hicar_no_crop_fix`、`/tmp/hicar_bigtile_passthrough`）。
+- **Issue #3（搜索输入法双字符）**：重构 `src/main.c` `on_veh_touch()` 为终态收束 anti-double-tap 状态机，`PRESS -> TAP` 仅发送一次 `TOUCH_DOWN + TOUCH_UP`。
+- **Issue #2 & #3（小艺语音上行与回应音量）**：
+  - `hicar_dmsdp.c`：有线 `ncm0` 检测到 `bind_ip:25010` 被原厂 EXLAP 占用时，自动将 `speaker1` 切到 UDP `7204` 并为 `mic1` 独占保留 TCP `7202`（逃生开关 `/tmp/hicar_wired_spk_tcp_always`）；
+  - `hicar_audio.c`：将 MIC 路由端口由不存在的 `:6039` 修正为内置 `:6036/mic/route`（逃生开关 `/tmp/hicar_no_mic_route`）；
+  - `hicar_audio.c`（合入 `test/issue2-v2.0.12` r4）：修正 `AI_ASSISTANT` 提示位导致的 `music_bus` 回复后 `-12 dB` 压低问题，并新增心跳字段 `mg=` / `ovh=`；
+  - `hicar_audio.c`（r8）：`call_duplex` 且 `voice_bus`/`ring_bus` 为空时保留 `music_bus` `204/256`，修复微信/VoIP 通话下行静音。
+- **Issue #2 & #3（原厂蓝牙 HFP 通话透传与挂断恢复）**：
+  - `hicar_audio.c`（合入 `test/issue3` r11 + `test/issue2-v2.0.12` r5）：**默认开启原厂蓝牙 HFP 透传**（不再在会话启动时踢掉原车蓝牙 HFP；`call_voice_rx_frames < 3` 时跳过通话边沿让位），保留逃生开关 `/tmp/hicar_force_session_hfp_yield` 与 `/tmp/hicar_force_call_hfp_yield`；
+  - `hicar_dmsdp.c`（合入 `test/issue2-v2.0.12` r5）：默认回复 `virtualModem (type=523)` 能力查询 `errorCode=100003, data.showCallUI=0` 以引导蜂窝通话走原车蓝牙 HFP（实验开关 `/tmp/hicar_enable_virtual_modem` 可改回 `100000`），并在 `callState=0` 时主动清除 `MODEM_CALL`/`IP_CALL` 防止挂断后音乐卡在 `-12 dB`；新增限频 `audioFocus` / RTP 路由诊断日志。
+- **P2878 无线日志文案修正**：修正 `hicar_wifi_ap.c` 中“切到 5GHz”的误导提示，如实反映途锐 P2878 原厂菜单无独立 5GHz 开关、当前以 2.4GHz 兼容模式运行。
+
+### Notes
+- 默认 DPI 保持 `220`（与 `v2.0.11` / `test/issue3` 一致）；偏好 `160`（1:1 像素）的用户可在 `/mnt/persist_new/vw_hicar/video.conf` 中设置 `dpi=160`。
+- 本版整合了已经在实车验证通过的多项修复（重连、全屏、触摸去重、小艺收音、微信通话、BTA-508 无线建链）；其中**默认 HFP 透传（r11）与 `virtualModem(523)` 组合行为**及**无线 + 仪表投屏同开场景**仍待更多车型/手机持续实车回测。
+- 因目前尚未自动读取原车真实蓝牙适配器 MAC，`DeviceInfo (101)` 中的 `bluetoothMac` 暂未与轮换认证 ID 解耦；部分手机拨打蜂窝电话时可能仍需手动点一次蓝牙输出。
+
 ## [2.0.11] - 2026-12-24
 
 ### Fixed

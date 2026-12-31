@@ -428,6 +428,48 @@ int hicar_trust_store_put_peer(hicar_trust_store_t *ts, const hicar_trust_peer_t
     return HICAR_OK;
 }
 
+size_t hicar_trust_store_remove_identity(hicar_trust_store_t *ts, const char *auth_id) {
+    if (!ts || !auth_id || auth_id[0] == '\0') return 0u;
+    size_t removed = 0u;
+    size_t dst = 0u;
+    for (size_t i = 0; i < ts->identity_count; i++) {
+        if (strcmp(ts->identities[i].auth_id, auth_id) == 0) {
+            removed++;
+            continue;
+        }
+        if (dst != i) {
+            ts->identities[dst] = ts->identities[i];
+        }
+        dst++;
+    }
+    if (removed > 0u) {
+        memset(&ts->identities[dst], 0, (ts->identity_count - dst) * sizeof(ts->identities[0]));
+        ts->identity_count = dst;
+    }
+    return removed;
+}
+
+size_t hicar_trust_store_remove_peer(hicar_trust_store_t *ts, const char *auth_id) {
+    if (!ts || !auth_id || auth_id[0] == '\0') return 0u;
+    size_t removed = 0u;
+    size_t dst = 0u;
+    for (size_t i = 0; i < ts->peer_count; i++) {
+        if (strcmp(ts->peers[i].auth_id, auth_id) == 0) {
+            removed++;
+            continue;
+        }
+        if (dst != i) {
+            ts->peers[dst] = ts->peers[i];
+        }
+        dst++;
+    }
+    if (removed > 0u) {
+        memset(&ts->peers[dst], 0, (ts->peer_count - dst) * sizeof(ts->peers[0]));
+        ts->peer_count = dst;
+    }
+    return removed;
+}
+
 const hicar_trust_identity_t *hicar_trust_store_find_identity(const hicar_trust_store_t *ts,
                                                               const uint8_t service_id[32],
                                                               const char *auth_id) {
@@ -877,6 +919,19 @@ struct hicar_auth {
     bool                   has_wireless_pin;
     char                   peer_bt_mac[18];
     uint8_t                default_service_id[32];
+    /* Wired-only self-healing for STS inform_error code=17 (Issue #3/#1).
+     * Enabled by default; disable via /tmp/hicar_no_sts_code17_repair.
+     * Survives hicar_auth_reset_session() and is capped per peer. */
+    bool                   sts_code17_repair_enabled;
+    bool                   repair_requested;
+    bool                   repair_active_this_session;
+    char                   repair_peer_id[HICAR_AUTH_ID_BYTES + 1u];
+    uint32_t               repair_attempts;
+    /* Experimental Issue #3 r6: wired-only identity rotation + trust prune after
+     * forced PAKE re-pair was ignored AND STS returned code=17 again. */
+    bool                   id_rotate_enabled;
+    bool                   id_rotate_requested;
+    char                   id_rotate_peer_id[HICAR_AUTH_ID_BYTES + 1u];
 
     hicar_trust_store_t    trust;
     hicar_json_framer_t    framer;
@@ -917,6 +972,8 @@ struct hicar_auth {
     bool                   has_session_key;
     bool                   was_sts;
     uint16_t               last_hc_error;
+    int                    last_hc_auth_form;
+    char                   last_hc_root_keys[96];
 
     /* Built-in Business 19 TCP server */
     auth_sock_t            listen_fd;
@@ -952,6 +1009,93 @@ static int auth_fail_with_err(hicar_auth_t *auth, uint16_t err_code,
     return format_inform_err(err_code, out_json, out_cap);
 }
 
+#define HICAR_STS_CODE17_REPAIR_MAX_ATTEMPTS 3u
+
+static void auth_pubkey_fp_hex(const uint8_t pub32[32], char out_hex17[17]) {
+    uint8_t fp[32];
+    if (mbedtls_sha256(pub32, 32u, fp, 0) == 0) {
+        bytes_to_hex_upper(fp, 8u, out_hex17);
+    } else {
+        snprintf(out_hex17, 17u, "0000000000000000");
+    }
+}
+
+/* Format JSON object key names only (never values) for privacy-safe wire diagnostics. */
+static void auth_format_json_keys(const cJSON *obj, char *out, size_t cap) {
+    if (!out || cap == 0u) return;
+    out[0] = '\0';
+    if (!obj || !cJSON_IsObject(obj)) return;
+    size_t pos = 0u;
+    const cJSON *it = obj->child;
+    while (it && pos + 1u < cap) {
+        const char *k = it->string ? it->string : "?";
+        int n = snprintf(out + pos, cap - pos, "%s%s", (pos > 0u) ? "," : "", k);
+        if (n <= 0) break;
+        size_t adv = (size_t)n;
+        if (adv >= cap - pos) {
+            pos = cap - 1u;
+            break;
+        }
+        pos += adv;
+        it = it->next;
+    }
+    out[pos] = '\0';
+}
+
+static const char *auth_json_item_type(const cJSON *it) {
+    if (!it) return "none";
+    if (cJSON_IsString(it)) return "str";
+    if (cJSON_IsNumber(it)) return "num";
+    if (cJSON_IsBool(it)) return "bool";
+    if (cJSON_IsObject(it)) return "obj";
+    if (cJSON_IsArray(it)) return "arr";
+    return "other";
+}
+
+static void auth_extract_ver_pair(const cJSON *payload, const char **out_cur, const char **out_min) {
+    if (out_cur) *out_cur = "";
+    if (out_min) *out_min = "";
+    const cJSON *ver = cJSON_GetObjectItemCaseSensitive(payload, "version");
+    if (!cJSON_IsObject(ver)) return;
+    const cJSON *cur = cJSON_GetObjectItemCaseSensitive(ver, "currentVersion");
+    const cJSON *min = cJSON_GetObjectItemCaseSensitive(ver, "minVersion");
+    if (out_cur && cJSON_IsString(cur) && cur->valuestring) *out_cur = cur->valuestring;
+    if (out_min && cJSON_IsString(min) && min->valuestring) *out_min = min->valuestring;
+}
+
+/* Parse pkgName + hex-encoded serviceType from a HiChain payload and compute
+ * serviceId = SHA-256(pkgName || serviceType) for privacy-safe diagnostics
+ * without altering any wire bytes or trust store contents. */
+static bool auth_parse_service_id(const cJSON *payload, uint8_t sid[32],
+                                  const char **out_pkg, const char **out_st_hex,
+                                  char *st_ascii, size_t st_ascii_cap) {
+    const cJSON *j_pkg = cJSON_GetObjectItemCaseSensitive(payload, "pkgName");
+    const cJSON *j_st  = cJSON_GetObjectItemCaseSensitive(payload, "serviceType");
+    if (out_pkg) *out_pkg = (cJSON_IsString(j_pkg) && j_pkg->valuestring) ? j_pkg->valuestring : "";
+    if (out_st_hex) *out_st_hex = (cJSON_IsString(j_st) && j_st->valuestring) ? j_st->valuestring : "";
+    if (st_ascii && st_ascii_cap > 0u) st_ascii[0] = '\0';
+    if (!cJSON_IsString(j_pkg) || !j_pkg->valuestring || j_pkg->valuestring[0] == '\0' ||
+        !cJSON_IsString(j_st) || !j_st->valuestring || j_st->valuestring[0] == '\0') {
+        return false;
+    }
+    uint8_t st_raw[128];
+    size_t st_len = 0u;
+    if (hex_to_bytes_dyn(j_st->valuestring, st_raw, sizeof(st_raw) - 1u, &st_len) != HICAR_OK ||
+        st_len == 0u) {
+        return false;
+    }
+    st_raw[st_len] = '\0';
+    if (st_ascii && st_ascii_cap > 0u) {
+        size_t copy_n = HICAR_MIN(st_len, st_ascii_cap - 1u);
+        for (size_t i = 0u; i < copy_n; i++) {
+            unsigned char ch = st_raw[i];
+            st_ascii[i] = (ch >= 0x20u && ch <= 0x7Eu) ? (char)ch : '.';
+        }
+        st_ascii[copy_n] = '\0';
+    }
+    return hicar_auth_compute_service_id(j_pkg->valuestring, (const char *)st_raw, sid) == HICAR_OK;
+}
+
 /* ---- PAKE Round 1: message 1 -> 32769 (0x8001) ---- */
 static int handle_pake_m1(hicar_auth_t *auth, const cJSON *payload,
                           char *out_json, size_t out_cap, int *out_res) {
@@ -964,6 +1108,30 @@ static int handle_pake_m1(hicar_auth_t *auth, const cJSON *payload,
     }
     if (!auth->has_pin || auth->pin_code[0] == '\0') {
         return auth_fail_with_err(auth, HICHAIN_ERR_SERVICE_CONFIRM, out_json, out_cap, out_res);
+    }
+
+    /* Privacy-safe diagnostic: log whether PAKE M1 carries pkgName/serviceType
+     * and wire field schema without changing any wire bytes or trust store keys. */
+    {
+        uint8_t m1_sid[32];
+        const char *m1_pkg = "";
+        const char *m1_st_hex = "";
+        const char *m1_vc = "", *m1_vm = "";
+        char m1_st_ascii[64], m1_keys[160], def_sid_hex[65];
+        auth_format_json_keys(payload, m1_keys, sizeof(m1_keys));
+        auth_extract_ver_pair(payload, &m1_vc, &m1_vm);
+        bytes_to_hex_upper(auth->default_service_id, 32u, def_sid_hex);
+        if (auth_parse_service_id(payload, m1_sid, &m1_pkg, &m1_st_hex,
+                                  m1_st_ascii, sizeof(m1_st_ascii))) {
+            char m1_sid_hex[65];
+            bytes_to_hex_upper(m1_sid, 32u, m1_sid_hex);
+            HICAR_LOGI(TAG, "PAKE M1: hasSid=1 pkg='%s' st='%s' ver=%s/%s keys=[%s] pakeSid=%.16s... defSid=%.16s... match=%d",
+                       m1_pkg, m1_st_ascii, m1_vc, m1_vm, m1_keys, m1_sid_hex, def_sid_hex,
+                       memcmp(m1_sid, auth->default_service_id, 32u) == 0 ? 1 : 0);
+        } else {
+            HICAR_LOGI(TAG, "PAKE M1: hasSid=0 pkg='%s' stHex='%.32s' ver=%s/%s keys=[%s] defSid=%.16s...",
+                       m1_pkg, m1_st_hex, m1_vc, m1_vm, m1_keys, def_sid_hex);
+        }
     }
 
     if (!auth->pake_m1_generated) {
@@ -1290,6 +1458,25 @@ static int handle_pake_m3_exchange(hicar_auth_t *auth, const cJSON *payload,
     (void)hicar_trust_store_put_peer(&auth->trust, &peer_rec);
     snprintf(auth->peer_id, sizeof(auth->peer_id), "%s", peer_rec.auth_id);
 
+    /* Completed PAKE+Exchange refreshes both sides' trust records -> clear repair state. */
+    auth->repair_requested = false;
+    auth->repair_peer_id[0] = '\0';
+    auth->repair_attempts = 0u;
+    auth->id_rotate_requested = false;
+    auth->id_rotate_peer_id[0] = '\0';
+
+    {
+        char self_fp[17], peer_fp[17], def_sid_hex[65];
+        auth_pubkey_fp_hex(self_rec.pub_key, self_fp);
+        auth_pubkey_fp_hex(peer_rec.pub_key, peer_fp);
+        bytes_to_hex_upper(auth->default_service_id, 32u, def_sid_hex);
+        HICAR_LOGI(TAG, "PAKE M3: bound selfIdLen=%zu selfId=%.16s... selfPubFp=%s "
+                        "peerIdLen=%zu peerId=%.16s... peerPubFp=%s defSid=%.16s... idCnt=%zu peerCnt=%zu",
+                   self_id_len, self_id_str, self_fp,
+                   strlen(peer_rec.auth_id), peer_rec.auth_id, peer_fp,
+                   def_sid_hex, auth->trust.identity_count, auth->trust.peer_count);
+    }
+
     if (auth->trust_path[0] != '\0') {
         int s_rc = hicar_trust_store_save(&auth->trust, auth->trust_path);
         if (s_rc != HICAR_OK) {
@@ -1382,13 +1569,21 @@ static int handle_sts_m17(hicar_auth_t *auth, const cJSON *payload,
     }
 
     /* Optional peerAuthId (hex-encoded 64B ASCII -> decode to 64B ASCII) */
+    char oper1_peer_id[HICAR_AUTH_ID_BYTES + 1u];
+    snprintf(oper1_peer_id, sizeof(oper1_peer_id), "%s", auth->peer_id);
+    int paid_present = 0;
+    int paid_match = -1;
     const cJSON *j_paid = cJSON_GetObjectItemCaseSensitive(payload, "peerAuthId");
     if (cJSON_IsString(j_paid) && j_paid->valuestring[0] != '\0') {
+        paid_present = 1;
         uint8_t paid_buf[HICAR_AUTH_ID_BYTES + 1u];
         size_t paid_len = 0u;
         if (hex_to_bytes_dyn(j_paid->valuestring, paid_buf, HICAR_AUTH_ID_BYTES, &paid_len) == HICAR_OK &&
             paid_len > 0u) {
             paid_buf[paid_len] = '\0';
+            paid_match = (oper1_peer_id[0] == '\0')
+                             ? 1
+                             : (strcmp(oper1_peer_id, (const char *)paid_buf) == 0 ? 1 : 0);
             snprintf(auth->peer_id, sizeof(auth->peer_id), "%s", (const char *)paid_buf);
         }
     }
@@ -1415,6 +1610,7 @@ static int handle_sts_m17(hicar_auth_t *auth, const cJSON *payload,
         hicar_trust_store_find_identity(&auth->trust, sid, self_id);
     const hicar_trust_peer_t *peer_ident =
         hicar_trust_store_find_peer(&auth->trust, sid, auth->peer_id);
+    int used_fallback = 0;
 
     if ((!self_ident || !peer_ident) &&
         memcmp(sid, auth->default_service_id, 32u) != 0) {
@@ -1430,6 +1626,7 @@ static int handle_sts_m17(hicar_auth_t *auth, const cJSON *payload,
             memcpy(sid, auth->default_service_id, 32u);
             self_ident = fb_self;
             peer_ident = fb_peer;
+            used_fallback = 1;
         }
     }
 
@@ -1463,6 +1660,25 @@ static int handle_sts_m17(hicar_auth_t *auth, const cJSON *payload,
         return auth_fail_with_err(auth, HICHAIN_ERR_SERVICE_CONFIRM, out_json, out_cap, out_res);
     }
     memcpy(auth->sts_peer_ed_pub, peer_ident->pub_key, 32u);
+
+    /* Privacy-safe diagnostics to pin down identity/key/lengths used to sign 32785
+     * when comparing against peer VERIFY_PROOF_FAILED (code=17). Never logs privateKeySeed. */
+    {
+        char self_fp[17], peer_fp[17], matched_sid_hex[65];
+        auth_pubkey_fp_hex(self_ident->pub_key, self_fp);
+        auth_pubkey_fp_hex(peer_ident->pub_key, peer_fp);
+        bytes_to_hex_upper(sid, 32u, matched_sid_hex);
+        HICAR_LOGI(TAG,
+                   "STS M17: signing proof selfIdLen=%zu selfId=%.16s... selfPubFp=%s "
+                   "peerIdLen=%zu peerId=%.16s... peerPubFp=%s paidPresent=%d paidMatch=%d "
+                   "chLen=%zu epkLen=%zu keyLength=%d peerUserType=%d "
+                   "defSid=%.16s... m17Sid=%.16s... matchedSid=%.16s... fallback=%d",
+                   strlen(self_id), self_id, self_fp,
+                   strlen(auth->peer_id), auth->peer_id, peer_fp,
+                   paid_present, paid_match,
+                   ch_len, epk_len, req_key_len, req_peer_ut,
+                   def_sid_hex, m17_sid_hex, matched_sid_hex, used_fallback);
+    }
 
     /* EXACT STS RNG draw order (88B total):
      * 1. selfX25519Priv(32) -> 2. salt(16) -> 3. authDataNonce(12) -> 4. myChallenge(16) [-> 5. authReturnNonce(12)] */
@@ -1507,6 +1723,38 @@ static int handle_sts_m17(hicar_auth_t *auth, const cJSON *payload,
     if (ed25519_seed_sign(car_sig, car_digest, sizeof(car_digest),
                           self_ident->pub_key, self_ident->priv_seed) != 1) {
         return auth_fail_with_err(auth, HICHAIN_ERR_BUILD_OBJECT, out_json, out_cap, out_res);
+    }
+
+    /* Privacy-safe local self-verification & incoming schema check (zero wire impact):
+     * proves whether QNX ARMv7 Ed25519 signature verifies cleanly against stored pub_key
+     * and exposes any HarmonyOS 7.0 / HiCar 15.2.x M17 extra keys or field types. */
+    {
+        int self_verify = ed25519_seed_verify(car_sig, car_digest, sizeof(car_digest),
+                                              self_ident->pub_key);
+        char sig_fp[17], digest_fp[17], m17_keys[192];
+        const char *m17_vc = "", *m17_vm = "";
+        auth_pubkey_fp_hex(car_sig, sig_fp);
+        bytes_to_hex_upper(car_digest, 8u, digest_fp);
+        auth_format_json_keys(payload, m17_keys, sizeof(m17_keys));
+        auth_extract_ver_pair(payload, &m17_vc, &m17_vm);
+        const char *klen_t = auth_json_item_type(cJSON_GetObjectItemCaseSensitive(payload, "keyLength"));
+        const char *put_t  = auth_json_item_type(cJSON_GetObjectItemCaseSensitive(payload, "peerUserType"));
+        HICAR_LOGI(TAG,
+                   "STS M17 schema: selfVerify=%d carSigFp=%.8s digestFp=%.8s authForm=%d op=%d ver=%s/%s "
+                   "keyLenType=%s peerUtType=%s stHex='%.32s' rootKeys=[%s] keys=[%s]",
+                   self_verify, sig_fp, digest_fp, auth->last_hc_auth_form, op, m17_vc, m17_vm,
+                   klen_t, put_t, m17_st_hex, auth->last_hc_root_keys, m17_keys);
+        if (self_verify != 1) {
+            HICAR_LOGE(TAG, "STS M17 CRITICAL: local Ed25519 self-verify FAILED on car_sig!");
+        }
+        if (auth->repair_active_this_session) {
+            HICAR_LOGW(TAG,
+                       "STS M17 arrived AFTER forced has_pin=true + pin_code (attempt %u/%u): "
+                       "phone ignored repair request and insists on STS (peer='%.16s...')",
+                       (unsigned)auth->repair_attempts,
+                       (unsigned)HICAR_STS_CODE17_REPAIR_MAX_ATTEMPTS,
+                       auth->peer_id);
+        }
     }
 
     /* RNG draw #3: authDataNonce(12) */
@@ -1663,6 +1911,9 @@ int hicar_auth_process_hichain_msg(hicar_auth_t *auth,
         cJSON_Delete(root);
         return auth_fail_with_err(auth, HICHAIN_ERR_UNKNOWN_MSG, out_json, out_cap, out_hc_result);
     }
+    auth->last_hc_auth_form = -1;
+    (void)json_get_int_flex(root, "authForm", &auth->last_hc_auth_form);
+    auth_format_json_keys(root, auth->last_hc_root_keys, sizeof(auth->last_hc_root_keys));
 
     const cJSON *payload = cJSON_GetObjectItemCaseSensitive(root, "payload");
     if (!cJSON_IsObject(payload)) {
@@ -1698,7 +1949,49 @@ int hicar_auth_process_hichain_msg(hicar_auth_t *auth,
         case HICHAIN_MSG_INFORM_ERR: {
             int ec = 0;
             (void)json_get_int_flex(payload, "errorCode", &ec);
-            HICAR_LOGW(TAG, "Received peer 0x8080 inform_error code=%d (aborting without reply)", ec);
+            bool was_sts_wait = (auth->state == HICAR_AUTH_STATE_STS_WAIT_M18);
+            HICAR_LOGW(TAG, "Received peer 0x8080 inform_error code=%d state=%d stsWait=%d wireless=%d peer='%.16s...' (aborting without reply)",
+                       ec, (int)auth->state, was_sts_wait ? 1 : 0, auth->wireless_mode ? 1 : 0, auth->peer_id);
+            if (ec == (int)HICHAIN_ERR_VERIFY_PROOF && was_sts_wait && !auth->wireless_mode) {
+                if (!auth->sts_code17_repair_enabled) {
+                    HICAR_LOGW(TAG, "STS code=17 repair disabled via %s", HICAR_FLAG_NO_STS_CODE17_REPAIR);
+                } else {
+                    if (strcmp(auth->repair_peer_id, auth->peer_id) != 0) {
+                        snprintf(auth->repair_peer_id, sizeof(auth->repair_peer_id), "%s", auth->peer_id);
+                        auth->repair_attempts = 0u;
+                    }
+                    if (auth->repair_attempts < HICAR_STS_CODE17_REPAIR_MAX_ATTEMPTS) {
+                        auth->repair_requested = true;
+                        HICAR_LOGW(TAG, "STS code=17 self-heal armed (%u/%u): next wired oper_type=1 will force PAKE re-pair for peer='%.16s...'",
+                                   (unsigned)(auth->repair_attempts + 1u),
+                                   (unsigned)HICAR_STS_CODE17_REPAIR_MAX_ATTEMPTS,
+                                   auth->repair_peer_id);
+                    } else {
+                        auth->repair_requested = false;
+                        HICAR_LOGW(TAG, "STS code=17 self-heal capped (%u/%u) for peer='%.16s...'; please delete car pairing on phone and retry",
+                                   (unsigned)auth->repair_attempts,
+                                   (unsigned)HICAR_STS_CODE17_REPAIR_MAX_ATTEMPTS,
+                                   auth->repair_peer_id);
+                    }
+                    /* Experimental Issue #3 r6: only request identity rotation AFTER a forced
+                     * has_pin=true + pin_code session was ignored by the phone and still hit code=17. */
+                    if (auth->repair_active_this_session) {
+                        if (!auth->id_rotate_enabled) {
+                            HICAR_LOGW(TAG, "[EXP-R6] STS code=17 identity rotation disabled via %s",
+                                       HICAR_FLAG_NO_CODE17_ID_ROTATE);
+                        } else {
+                            auth->id_rotate_requested = true;
+                            snprintf(auth->id_rotate_peer_id, sizeof(auth->id_rotate_peer_id),
+                                     "%s", auth->peer_id);
+                            HICAR_LOGW(TAG, "[EXP-R6] STS code=17 persisted AFTER forced PAKE re-pair (attempt %u/%u) "
+                                            "-> requesting experimental wired identity rotation + trust prune for peer='%.16s...'",
+                                       (unsigned)auth->repair_attempts,
+                                       (unsigned)HICAR_STS_CODE17_REPAIR_MAX_ATTEMPTS,
+                                       auth->id_rotate_peer_id);
+                        }
+                    }
+                }
+            }
             auth->state         = HICAR_AUTH_STATE_FAILED;
             auth->last_hc_error = (uint16_t)(ec & 0xFFFF);
             out_json[0]         = '\0';
@@ -1750,11 +2043,16 @@ static int handle_outer_oper1(hicar_auth_t *auth, const cJSON *env) {
         auth->phone_hicar_major = hicar_auth_parse_hicar_major(j_ver->valuestring);
     }
 
+    char env_keys[160], inner_keys[160];
+    auth_format_json_keys(env, env_keys, sizeof(env_keys));
+    auth_format_json_keys(inner, inner_keys, sizeof(inner_keys));
     const cJSON *j_devid = cJSON_GetObjectItemCaseSensitive(inner, "deviceId");
     bool has_pin = false;
     bool usb_conn = auth->wireless_mode ? false : auth->cfg.usb_connection;
     (void)json_get_bool_flex(inner, "has_pin", &has_pin);
     (void)json_get_bool_flex(inner, "usb_connection", &usb_conn);
+    bool raw_has_pin = has_pin;
+    bool raw_usb_conn = usb_conn;
 
     char incoming_peer_id[HICAR_AUTH_ID_BYTES + 1u];
     incoming_peer_id[0] = '\0';
@@ -1840,6 +2138,31 @@ static int handle_outer_oper1(hicar_auth_t *auth, const cJSON *env) {
             snprintf(auth->peer_id, sizeof(auth->peer_id), "%s", incoming_peer_id);
         }
 
+        /* Issue #3/#1 self-healing (enabled by default in wired mode; disable with
+         * /tmp/hicar_no_sts_code17_repair): only triggers for the exact wired peer
+         * whose STS proof got code=17, capped at 3 attempts per peer. */
+        if (!has_pin && auth->sts_code17_repair_enabled && auth->repair_requested &&
+            (auth->repair_peer_id[0] == '\0' ||
+             strcmp(auth->repair_peer_id, auth->peer_id) == 0)) {
+            if (auth->handshake_count == 0u || auth->seen_oper3) {
+                if (auth->repair_attempts >= HICAR_STS_CODE17_REPAIR_MAX_ATTEMPTS) {
+                    auth->repair_requested = false;
+                } else {
+                    auth->repair_attempts++;
+                    auth->repair_active_this_session = true;
+                    HICAR_LOGW(TAG, "Forcing PAKE re-pair (%u/%u) for peer='%.16s...' after STS code=17 "
+                                    "(answering has_pin=true + pin_code)",
+                               (unsigned)auth->repair_attempts,
+                               (unsigned)HICAR_STS_CODE17_REPAIR_MAX_ATTEMPTS,
+                               auth->peer_id);
+                    has_pin = true;
+                }
+            } else {
+                auth->repair_active_this_session = true;
+                has_pin = true;
+            }
+        }
+
         /* Spec Section 3.2.1: Phone may resend oper_type=1 up to 3 times within 150ms
          * before oper_type=3 arrives. Reuse the EXACT SAME PIN idempotently! */
         bool first_pin_gen = false;
@@ -1866,13 +2189,16 @@ static int handle_outer_oper1(hicar_auth_t *auth, const cJSON *env) {
         }
     }
 
-    HICAR_LOGI(TAG, "oper_type=1 #%u (%s): peerId='%.16s...' version='%s'(major=%d) has_pin=%d usb=%d",
+    HICAR_LOGI(TAG, "oper_type=1 #%u (%s): peerId='%.16s...' version='%s'(major=%d) has_pin=%d(raw=%d) usb=%d(raw=%d) forcedRepair=%d envKeys=[%s] innerKeys=[%s]",
                (unsigned)auth->handshake_count,
                auth->wireless_mode ? (auth->active_reconnect ? "wireless-reconnect" : "wireless") : "wired",
                auth->peer_id,
                auth->phone_version[0] ? auth->phone_version : "none",
                auth->phone_hicar_major,
-               auth->peer_has_pin ? 1 : 0, auth->peer_usb_conn ? 1 : 0);
+               auth->peer_has_pin ? 1 : 0, raw_has_pin ? 1 : 0,
+               auth->peer_usb_conn ? 1 : 0, raw_usb_conn ? 1 : 0,
+               auth->repair_active_this_session ? 1 : 0,
+               env_keys, inner_keys);
 
     /* Build inner data compact JSON (Spec Section 3.2.2) */
     cJSON *resp_inner = cJSON_CreateObject();
@@ -2044,6 +2370,8 @@ hicar_auth_t *hicar_auth_create(const hicar_auth_config_t *cfg,
         auth->has_fixed_pin = true;
     }
     auth->wireless_mode = !auth->cfg.usb_connection;
+    auth->sts_code17_repair_enabled = true;
+    auth->id_rotate_enabled = true;
 
     (void)hicar_auth_compute_service_id(auth->pkg_name, auth->service_type, auth->default_service_id);
     hicar_trust_store_init(&auth->trust);
@@ -2081,6 +2409,7 @@ void hicar_auth_reset_session(hicar_auth_t *auth) {
     hicar_json_framer_reset(&auth->framer);
     auth->state             = HICAR_AUTH_STATE_IDLE;
     auth->seen_oper3        = false;
+    auth->repair_active_this_session = false;
     auth->handshake_count   = 0u;
     auth->peer_has_pin      = false;
     auth->peer_usb_conn     = auth->cfg.usb_connection;
@@ -2109,6 +2438,8 @@ void hicar_auth_reset_session(hicar_auth_t *auth) {
     auth->has_session_key   = false;
     auth->was_sts           = false;
     auth->last_hc_error     = 0u;
+    auth->last_hc_auth_form = -1;
+    auth->last_hc_root_keys[0] = '\0';
 }
 
 void hicar_auth_set_rng(hicar_auth_t *auth, hicar_auth_rng_fn rng_fn, void *rng_user) {
@@ -2166,6 +2497,43 @@ int hicar_auth_set_wireless_pin(hicar_auth_t *auth, const char *pin6) {
     memcpy(auth->wireless_pin, pin6, 7u);
     auth->has_wireless_pin = true;
     return HICAR_OK;
+}
+
+void hicar_auth_set_sts_code17_repair(hicar_auth_t *auth, bool enable) {
+    if (!auth) return;
+    auth->sts_code17_repair_enabled = enable;
+    if (!enable) {
+        auth->repair_requested = false;
+        auth->repair_peer_id[0] = '\0';
+        auth->repair_attempts = 0u;
+    }
+}
+
+bool hicar_auth_is_sts_code17_repair_enabled(const hicar_auth_t *auth) {
+    return auth ? auth->sts_code17_repair_enabled : false;
+}
+
+void hicar_auth_set_code17_id_rotate(hicar_auth_t *auth, bool enable) {
+    if (!auth) return;
+    auth->id_rotate_enabled = enable;
+    if (!enable) {
+        auth->id_rotate_requested = false;
+        auth->id_rotate_peer_id[0] = '\0';
+    }
+}
+
+bool hicar_auth_is_code17_id_rotate_enabled(const hicar_auth_t *auth) {
+    return auth ? auth->id_rotate_enabled : false;
+}
+
+bool hicar_auth_consume_code17_id_rotate(hicar_auth_t *auth, char *out_peer_id, size_t out_cap) {
+    if (!auth || !auth->id_rotate_requested) return false;
+    if (out_peer_id && out_cap > 0u) {
+        snprintf(out_peer_id, out_cap, "%s", auth->id_rotate_peer_id);
+    }
+    auth->id_rotate_requested = false;
+    auth->id_rotate_peer_id[0] = '\0';
+    return true;
 }
 
 int hicar_auth_set_peer_bt_mac(hicar_auth_t *auth, const char *peer_bt_mac) {

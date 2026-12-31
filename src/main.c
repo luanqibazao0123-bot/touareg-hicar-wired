@@ -188,6 +188,7 @@ typedef struct hicar_app {
     char                 wired_ip[32];
     char                 bind_ip[32];
     char                 trust_path[300];
+    char                 code17_rotated_path[300];
     char                 last_peer_bt_path[300];
     char                 fixed_pin[8];
     char                 wireless_pin[8];
@@ -273,6 +274,13 @@ typedef struct hicar_app {
     bool                 req_sync_bt_trust;
     bool                 req_publish_wireless_info;
     bool                 req_refresh_ble_adv;
+    /* Experimental Issue #3 r6: code=17 wired identity rotation + trust prune */
+    bool                 req_code17_id_rotate;
+    char                 req_code17_peer_id[HICAR_AUTH_ID_BYTES + 1u];
+    uint32_t             code17_rotate_count;
+    uint64_t             code17_last_rotate_ms;
+    char                 code17_last_peer_id[HICAR_AUTH_ID_BYTES + 1u];
+    bool                 code17_rotate_pending_verify;
 } hicar_app_t;
 
 /* Forward declarations for subsystem lifecycle helpers */
@@ -1337,6 +1345,8 @@ static int on_nearby_usb_open_biz_port(void *user, const hicar_nearby_sock_req_t
 
     if (req->business_id == HICAR_BIZ_HICAR_AUTH) {
         hicar_auth_reset_session(app->auth_usb);
+        hicar_auth_set_sts_code17_repair(app->auth_usb, !main_file_exists(HICAR_FLAG_NO_STS_CODE17_REPAIR));
+        hicar_auth_set_code17_id_rotate(app->auth_usb, !main_file_exists(HICAR_FLAG_NO_CODE17_ID_ROTATE));
         int rc = hicar_auth_listen(app->auth_usb, bip, HICAR_PF_PORT_AUTH_TCP, out_port);
         if (rc != HICAR_OK) {
             HICAR_LOGW(MAIN_TAG, "Biz 19 preferred port %u busy on %s; falling back to ephemeral port",
@@ -1415,6 +1425,16 @@ static void on_auth_usb_success(void *user, const uint8_t session_key[HICAR_SESS
     app->has_session_key = true;
     app->phone_hicar_major = phone_major;
     app->req_sync_bt_trust = true; /* Share trust.json immediately with wireless auth_bt! */
+    if (app->code17_rotate_pending_verify) {
+        app->code17_rotate_pending_verify = false;
+        app->code17_rotate_count = 0u;
+        app->code17_last_rotate_ms = 0u;
+        app->code17_last_peer_id[0] = '\0';
+        HICAR_LOGI(MAIN_TAG, "[EXP-R6] code=17 identity rotation RECOVERED session (%s, deviceId=%.16s..., peer=%.16s...)",
+                   was_sts ? "STS" : "PAKE+Exchange",
+                   app->identity.device_id_hex,
+                   peer_device_id ? peer_device_id : "?");
+    }
     app_mutex_unlock(&app->mu);
 
     (void)hicar_dmsdp_set_session_key(app->dmsdp, session_key);
@@ -1435,6 +1455,15 @@ static void on_auth_usb_failed(void *user, uint16_t hc_err, const char *reason) 
     HICAR_LOGW(MAIN_TAG, "Wired HiChain auth FAILED (err=%u: %s)",
                (unsigned)hc_err, reason ? reason : "unknown");
     if (app->auth_usb) {
+        if (hc_err == (uint16_t)HICHAIN_ERR_VERIFY_PROOF) {
+            char rot_peer[HICAR_AUTH_ID_BYTES + 1u] = { 0 };
+            if (hicar_auth_consume_code17_id_rotate(app->auth_usb, rot_peer, sizeof(rot_peer))) {
+                app_mutex_lock(&app->mu);
+                app->req_code17_id_rotate = true;
+                snprintf(app->req_code17_peer_id, sizeof(app->req_code17_peer_id), "%s", rot_peer);
+                app_mutex_unlock(&app->mu);
+            }
+        }
         hicar_auth_close_server(app->auth_usb);
     }
     (void)hicar_nearby_notify_auth_done(app->nearby_usb, false);
@@ -1745,6 +1774,42 @@ static void on_veh_touch(void *user, const hicar_udp_pkt_t *pkt) {
         return;
     }
 
+    hicar_uibc_point_t pt;
+    pt.id = 0u;
+    hicar_hisight_map_touch_xy(app->hisight, pkt->rel_x, pkt->rel_y, cw, ch, &pt.x, &pt.y);
+
+    /* P2878 emits PRESS(4,g1=1) -> TAP(1,g1=0) for single taps and terminates gestures
+     * with g1<=0 or type in {1,2,3,12,17,19,20,21}. Never send a second TOUCH_DOWN while
+     * a finger is already down (prevents double characters on soft keyboards) or leak UP. */
+    bool is_terminal = (pkt->g1 <= 0 ||
+                        pkt->type == HICAR_UDP_TYPE_TAP ||
+                        pkt->type == 2  /* DOUBLETAP */ ||
+                        pkt->type == HICAR_UDP_TYPE_RELEASE ||
+                        pkt->type == 12 /* RIGHTCLICK */ ||
+                        pkt->type == 17 /* FORCE_TAP */ ||
+                        pkt->type == 19 /* FORCE_RELEASE */ ||
+                        pkt->type == 20 /* TAP2 */ ||
+                        pkt->type == 21 /* DOUBLETAP2 */);
+    if (is_terminal) {
+        if (prev_fingers == 2) {
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_MOVE, &last_p0, 1u);
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &last_p0, 1u);
+        } else if (prev_fingers == 1) {
+            hicar_uibc_point_t up_pt = (pkt->rel_x == 0 && pkt->rel_y == 0) ? last_p0 : pt;
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &up_pt, 1u);
+        } else if (pkt->type == HICAR_UDP_TYPE_TAP) {
+            /* Isolated TAP with no preceding PRESS: synthesize DOWN + UP */
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_DOWN, &pt, 1u);
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &pt, 1u);
+        }
+        hicar_vehicle_reset_raw2_track();
+        app_mutex_lock(&app->mu);
+        app->active_fingers = 0;
+        app->last_pt0 = pt;
+        app_mutex_unlock(&app->mu);
+        return;
+    }
+
     if (pkt->type == HICAR_UDP_TYPE_RAW2) {
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
         hicar_vehicle_expand_raw2(pkt->rel_x, pkt->rel_y, pkt->p1, pkt->p2,
@@ -1768,19 +1833,13 @@ static void on_veh_touch(void *user, const hicar_udp_pkt_t *pkt) {
         return;
     }
 
-    hicar_uibc_point_t pt;
-    pt.id = 0u;
-    hicar_hisight_map_touch_xy(app->hisight, pkt->rel_x, pkt->rel_y, cw, ch, &pt.x, &pt.y);
-
-    if (pkt->type == HICAR_UDP_TYPE_TAP) {
-        (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_DOWN, &pt, 1u);
-        (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &pt, 1u);
-        hicar_vehicle_reset_raw2_track();
-        app_mutex_lock(&app->mu);
-        app->active_fingers = 0;
-        app->last_pt0 = pt;
-        app_mutex_unlock(&app->mu);
-    } else if (pkt->type == HICAR_UDP_TYPE_PRESS) {
+    if (pkt->type == HICAR_UDP_TYPE_PRESS) {
+        if (prev_fingers == 2) {
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_MOVE, &last_p0, 1u);
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &last_p0, 1u);
+        } else if (prev_fingers == 1) {
+            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &last_p0, 1u);
+        }
         (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_DOWN, &pt, 1u);
         app_mutex_lock(&app->mu);
         app->active_fingers = 1;
@@ -1791,18 +1850,6 @@ static void on_veh_touch(void *user, const hicar_udp_pkt_t *pkt) {
         (void)hicar_hisight_send_touch(app->hisight, act, &pt, 1u);
         app_mutex_lock(&app->mu);
         app->active_fingers = 1;
-        app->last_pt0 = pt;
-        app_mutex_unlock(&app->mu);
-    } else if (pkt->type == HICAR_UDP_TYPE_RELEASE) {
-        if (prev_fingers == 2) {
-            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_MOVE, &last_p0, 1u);
-            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &last_p0, 1u);
-        } else {
-            (void)hicar_hisight_send_touch(app->hisight, HICAR_UIBC_ACT_TOUCH_UP, &pt, 1u);
-        }
-        hicar_vehicle_reset_raw2_track();
-        app_mutex_lock(&app->mu);
-        app->active_fingers = 0;
         app->last_pt0 = pt;
         app_mutex_unlock(&app->mu);
     }
@@ -1926,6 +1973,10 @@ static int app_create_protocol_engines(hicar_app_t *app) {
     usb_acbs.on_auth_failed   = on_auth_usb_failed;
     usb_acbs.user             = app;
     app->auth_usb = hicar_auth_create(&usb_acfg, &usb_acbs);
+    if (app->auth_usb) {
+        hicar_auth_set_sts_code17_repair(app->auth_usb, !main_file_exists(HICAR_FLAG_NO_STS_CODE17_REPAIR));
+        hicar_auth_set_code17_id_rotate(app->auth_usb, !main_file_exists(HICAR_FLAG_NO_CODE17_ID_ROTATE));
+    }
 
     /* 5. Wireless Biz19 RFCOMM FE36 Auth (shares trust.json!) */
     hicar_auth_config_t bt_acfg;
@@ -1993,6 +2044,235 @@ static void app_hotplug_sync_bt_identity(hicar_app_t *app, const char *bt_mac_st
     app_sync_hotspot_to_nearby_bt(app, (uint16_t)HICAR_PF_PORT_WIFI_NEARBY_TCP);
     app_publish_wireless_info(app, NULL);
     app_refresh_ble_adv_state(app);
+}
+
+/* ============================================================================
+ * Experimental Issue #3 r6: Wired STS code=17 Identity Rotation & Trust Prune
+ * ============================================================================ */
+
+static int app_copy_file_once(const char *src_path, const char *dst_path) {
+    if (!src_path || !dst_path || src_path[0] == '\0' || dst_path[0] == '\0') return HICAR_ERR_INVAL;
+    if (main_file_exists(dst_path)) return HICAR_OK;
+    FILE *in = fopen(src_path, "rb");
+    if (!in) return HICAR_ERR_NOT_FOUND;
+    FILE *out = fopen(dst_path, "wb");
+    if (!out) {
+        fclose(in);
+        return HICAR_ERR_IO;
+    }
+    uint8_t buf[1024];
+    size_t n;
+    while ((n = fread(buf, 1u, sizeof(buf), in)) > 0u) {
+        if (fwrite(buf, 1u, n, out) != n) {
+            fclose(in);
+            fclose(out);
+            return HICAR_ERR_IO;
+        }
+    }
+    (void)fflush(out);
+#ifndef _WIN32
+    (void)fsync(fileno(out));
+#endif
+    fclose(in);
+    fclose(out);
+#ifndef _WIN32
+    (void)chmod(dst_path, 0600);
+#endif
+    return HICAR_OK;
+}
+
+static int app_code17_load_rotated_mac(const char *path, char out_mac[18]) {
+    if (!path || !out_mac || path[0] == '\0') return HICAR_ERR_INVAL;
+    out_mac[0] = '\0';
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return HICAR_ERR_NOT_FOUND;
+    char line[128];
+    int rc = HICAR_ERR_NOT_FOUND;
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *val = eq + 1;
+        size_t vl = strlen(val);
+        while (vl > 0u && (val[vl - 1u] == '\r' || val[vl - 1u] == '\n' || val[vl - 1u] == ' ' || val[vl - 1u] == '\t')) {
+            val[--vl] = '\0';
+        }
+        if (strcmp(line, "bt_mac") == 0 && app_is_valid_public_bt_mac(val)) {
+            snprintf(out_mac, 18u, "%s", val);
+            rc = HICAR_OK;
+            break;
+        }
+    }
+    fclose(fp);
+    return rc;
+}
+
+static int app_code17_save_rotated_mac(const char *path, const char *mac_str) {
+    if (!path || !mac_str || path[0] == '\0' || mac_str[0] == '\0') return HICAR_ERR_INVAL;
+#ifdef _WIN32
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return HICAR_ERR_IO;
+    int w = fprintf(fp, "bt_mac=%s\n", mac_str);
+    fclose(fp);
+    return (w > 0) ? HICAR_OK : HICAR_ERR_IO;
+#else
+    char tmp_path[320];
+    int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.new", path);
+    if (tn <= 0 || (size_t)tn >= sizeof(tmp_path)) return HICAR_ERR_OVERFLOW;
+    FILE *fp = fopen(tmp_path, "wb");
+    if (!fp) return HICAR_ERR_IO;
+    int w = fprintf(fp, "bt_mac=%s\n", mac_str);
+    int f_ok = (w > 0 && fflush(fp) == 0 && fsync(fileno(fp)) == 0);
+    fclose(fp);
+    if (!f_ok) {
+        (void)unlink(tmp_path);
+        return HICAR_ERR_IO;
+    }
+    (void)chmod(tmp_path, 0600);
+    if (rename(tmp_path, path) != 0) {
+        (void)unlink(tmp_path);
+        return HICAR_ERR_IO;
+    }
+    return HICAR_OK;
+#endif
+}
+
+static void app_execute_code17_id_rotate(hicar_app_t *app, const char *peer_id) {
+    if (!app) return;
+    if (main_file_exists(HICAR_FLAG_NO_CODE17_ID_ROTATE)) {
+        HICAR_LOGW(MAIN_TAG, "[EXP-R6] code=17 identity rotation skipped (%s present)",
+                   HICAR_FLAG_NO_CODE17_ID_ROTATE);
+        return;
+    }
+
+    uint64_t now_ms = hicar_monotonic_ms();
+    hicar_identity_t old_id;
+    char trust_path[300], rot_path[300];
+    uint32_t rot_num = 0u;
+    bool persist_ok = hicar_persist_dir_try_ready(app->cfg.persist_dir);
+
+    app_mutex_lock(&app->mu);
+    if (app->mode == HICAR_MODE_WIRELESS_ACTIVE) {
+        app_mutex_unlock(&app->mu);
+        HICAR_LOGW(MAIN_TAG, "[EXP-R6] code=17 identity rotation deferred (wireless session active)");
+        return;
+    }
+    bool same_peer = (peer_id && peer_id[0] && strcmp(app->code17_last_peer_id, peer_id) == 0);
+    if (same_peer && app->code17_rotate_count >= HICAR_CODE17_ROTATE_MAX_PER_BOOT) {
+        uint32_t cnt = app->code17_rotate_count;
+        app_mutex_unlock(&app->mu);
+        HICAR_LOGW(MAIN_TAG, "[EXP-R6] code=17 identity rotation CAPPED (%u/%u) for peer='%.16s...'; please delete car pairing on phone",
+                   (unsigned)cnt, (unsigned)HICAR_CODE17_ROTATE_MAX_PER_BOOT,
+                   peer_id ? peer_id : "?");
+        return;
+    }
+    if (app->code17_last_rotate_ms > 0u &&
+        (now_ms - app->code17_last_rotate_ms) < (uint64_t)HICAR_CODE17_ROTATE_COOLDOWN_MS) {
+        uint64_t wait_ms = (uint64_t)HICAR_CODE17_ROTATE_COOLDOWN_MS - (now_ms - app->code17_last_rotate_ms);
+        app_mutex_unlock(&app->mu);
+        HICAR_LOGW(MAIN_TAG, "[EXP-R6] code=17 identity rotation cooling down (%lu ms left) for peer='%.16s...'",
+                   (unsigned long)wait_ms, peer_id ? peer_id : "?");
+        return;
+    }
+    old_id = app->identity;
+    snprintf(trust_path, sizeof(trust_path), "%s", app->trust_path);
+    snprintf(rot_path, sizeof(rot_path), "%s", app->code17_rotated_path);
+    app_mutex_unlock(&app->mu);
+
+    uint8_t rand6[6], new_mac[6];
+    if (hicar_random_bytes(rand6, sizeof(rand6)) != HICAR_OK ||
+        hicar_identity_generate_rotated_bt_mac(old_id.bt_mac, rand6, new_mac) != HICAR_OK) {
+        HICAR_LOGE(MAIN_TAG, "[EXP-R6] Failed to generate rotated BT MAC");
+        return;
+    }
+
+    hicar_identity_t next_id;
+    if (hicar_identity_init(&next_id, old_id.model_id_hex, new_mac, old_id.host_ip, old_id.nearby_port) != HICAR_OK) {
+        HICAR_LOGE(MAIN_TAG, "[EXP-R6] Failed to derive rotated HiCar deviceId");
+        return;
+    }
+    snprintf(next_id.short_name, sizeof(next_id.short_name), "%s", old_id.short_name);
+    next_id.tlv6_enc = old_id.tlv6_enc;
+
+    /* 1. One-time backup + targeted prune of trust.json (never deletes other phones) */
+    size_t rm_peers = 0u, rm_ids = 0u, rem_peers = 0u, rem_ids = 0u;
+    if (persist_ok && trust_path[0] != '\0') {
+        char bak_path[320];
+        snprintf(bak_path, sizeof(bak_path), "%s.bak_code17", trust_path);
+        (void)app_copy_file_once(trust_path, bak_path);
+
+        hicar_trust_store_t ts;
+        hicar_trust_store_init(&ts);
+        if (hicar_trust_store_load(&ts, trust_path) == HICAR_OK) {
+            if (peer_id && peer_id[0] != '\0') {
+                rm_peers = hicar_trust_store_remove_peer(&ts, peer_id);
+            }
+            rm_ids = hicar_trust_store_remove_identity(&ts, old_id.device_id_hex);
+            rem_peers = ts.peer_count;
+            rem_ids = ts.identity_count;
+            int src = hicar_trust_store_save(&ts, trust_path);
+            if (src != HICAR_OK) {
+                HICAR_LOGW(MAIN_TAG, "[EXP-R6] Failed to save pruned trust.json rc=%d", src);
+            }
+        }
+    }
+
+    /* 2. Persist rotated bt_mac in separate file (NEVER overwrites user's identity.conf) */
+    bool saved_rot = false;
+    if (persist_ok && rot_path[0] != '\0') {
+        if (app_code17_save_rotated_mac(rot_path, next_id.bt_mac_str) == HICAR_OK) {
+            saved_rot = true;
+        } else {
+            HICAR_LOGW(MAIN_TAG, "[EXP-R6] Failed to persist rotated MAC to '%s'", rot_path);
+        }
+    }
+
+    /* 3. Cleanly tear down failed wired session, swap identity everywhere, rebuild engines */
+    app_teardown_session(app, false);
+
+    app_mutex_lock(&app->mu);
+    app->identity = next_id;
+    if (!same_peer) {
+        app->code17_rotate_count = 0u;
+        snprintf(app->code17_last_peer_id, sizeof(app->code17_last_peer_id), "%s", peer_id ? peer_id : "");
+    }
+    app->code17_rotate_count++;
+    rot_num = app->code17_rotate_count;
+    app->code17_last_rotate_ms = now_ms;
+    app->code17_rotate_pending_verify = true;
+    app_mutex_unlock(&app->mu);
+
+    if (app->usb_ncm) {
+        (void)hicar_usb_ncm_set_identity(app->usb_ncm, &next_id);
+    }
+    if (app->dmsdp) {
+        (void)hicar_dmsdp_set_identity(app->dmsdp, next_id.device_id_hex, next_id.bt_mac_str);
+    }
+
+    app_mutex_lock(&app->bt_proto_mu);
+    app_mutex_lock(&app->net_mu);
+    if (app->nearby_usb)  { hicar_nearby_destroy(app->nearby_usb);  app->nearby_usb  = NULL; }
+    if (app->nearby_bt)   { hicar_nearby_destroy(app->nearby_bt);   app->nearby_bt   = NULL; }
+    if (app->nearby_wifi) { hicar_nearby_destroy(app->nearby_wifi); app->nearby_wifi = NULL; }
+    if (app->auth_usb)    { hicar_auth_destroy(app->auth_usb);      app->auth_usb    = NULL; }
+    if (app->auth_bt)     { hicar_auth_destroy(app->auth_bt);       app->auth_bt     = NULL; }
+    (void)app_create_protocol_engines(app);
+    app_mutex_unlock(&app->net_mu);
+    app_mutex_unlock(&app->bt_proto_mu);
+
+    app_ensure_usb_nearby_listening(app);
+    app_sync_hotspot_to_nearby_bt(app, (uint16_t)HICAR_PF_PORT_WIFI_NEARBY_TCP);
+    app_publish_wireless_info(app, NULL);
+    app_refresh_ble_adv_state(app);
+
+    HICAR_LOGW(MAIN_TAG,
+               "[EXP-R6] code=17 identity ROTATED (#%u/%u): oldBt=%s oldId=%.16s... -> newBt=%s newId=%.16s... "
+               "trustPruned(peers=%zu ids=%zu remainPeers=%zu remainIds=%zu) peer='%.16s...' persisted=%d('%s')",
+               (unsigned)rot_num, (unsigned)HICAR_CODE17_ROTATE_MAX_PER_BOOT,
+               old_id.bt_mac_str, old_id.device_id_hex,
+               next_id.bt_mac_str, next_id.device_id_hex,
+               rm_peers, rm_ids, rem_peers, rem_ids,
+               peer_id ? peer_id : "?", saved_rot ? 1 : 0, rot_path);
 }
 
 /* ============================================================================
@@ -2255,6 +2535,8 @@ int main(int argc, char **argv) {
     }
     snprintf(app->bind_ip, sizeof(app->bind_ip), "%s", app->wired_ip);
     snprintf(app->trust_path, sizeof(app->trust_path), "%s/trust.json", app->cfg.persist_dir);
+    snprintf(app->code17_rotated_path, sizeof(app->code17_rotated_path), "%s/%s",
+             app->cfg.persist_dir, HICAR_CODE17_ROTATED_ID_FILE);
     snprintf(app->last_peer_bt_path, sizeof(app->last_peer_bt_path), "%s/last_peer_bt.txt", app->cfg.persist_dir);
 
     /* 1. Initialize P2878 bcm0 Wi-Fi SoftAP manager & Dual-Mode BT Hub (0BDA:8771) FIRST
@@ -2334,6 +2616,19 @@ int main(int argc, char **argv) {
     }
 
     /* 2. Create media & vehicle foundation subsystems */
+    if (main_file_exists(HICAR_FLAG_NO_CODE17_ID_ROTATE)) {
+        HICAR_LOGI(MAIN_TAG, "[EXP-R6] code=17 rotated identity disabled via %s (using base identity)",
+                   HICAR_FLAG_NO_CODE17_ID_ROTATE);
+    } else if (hicar_persist_dir_try_ready(app->cfg.persist_dir)) {
+        char rot_mac[18] = { 0 };
+        if (app_code17_load_rotated_mac(app->code17_rotated_path, rot_mac) == HICAR_OK &&
+            app_apply_bt_public_mac_to_identity(&app->identity, rot_mac) == HICAR_OK) {
+            usb_cfg.identity = app->identity;
+            HICAR_LOGI(MAIN_TAG, "[EXP-R6] Loaded persisted code=17 rotated identity (bt_mac=%s, deviceId=%.16s...)",
+                       rot_mac, app->identity.device_id_hex);
+        }
+    }
+
     app->nvdec = hicar_nvdec_create(NULL);
 
     hicar_audio_config_t acfg;
@@ -2528,14 +2823,21 @@ int main(int argc, char **argv) {
         /* Process deferred cross-thread requests safely on main thread */
         bool do_relisten = false, do_reset = false, do_cooldown = false, do_hisight = false;
         bool do_sync_usb = false, do_sync_bt = false, do_pub_info = false, do_ref_ble = false;
-        bool do_bt_dial = false, do_dial_auth = false;
+        bool do_bt_dial = false, do_dial_auth = false, do_code17_rotate = false;
         char hs_ip[32] = { 0 };
         char dial_mac[18] = { 0 };
+        char rot_peer[HICAR_AUTH_ID_BYTES + 1u] = { 0 };
         uint16_t hs_port = 0u;
         uint8_t auth_scn = 0u;
 
         app_mutex_lock(&app->mu);
         if (app->req_ncm_relisten)          { do_relisten = true; app->req_ncm_relisten = false; }
+        if (app->req_code17_id_rotate)      {
+            do_code17_rotate = true;
+            snprintf(rot_peer, sizeof(rot_peer), "%s", app->req_code17_peer_id);
+            app->req_code17_id_rotate = false;
+            app->req_code17_peer_id[0] = '\0';
+        }
         if (app->req_session_reset)         {
             do_reset    = true;
             do_cooldown = app->req_reset_record_cooldown;
@@ -2572,6 +2874,12 @@ int main(int argc, char **argv) {
         snprintf(active_owner, sizeof(active_owner), "%s", app->active_owner_name);
         app_mutex_unlock(&app->mu);
 
+        if (do_code17_rotate) {
+            app_execute_code17_id_rotate(app, rot_peer);
+            do_reset = false;
+            cur_mode = HICAR_MODE_IDLE;
+            handoff_pending = false;
+        }
         if (do_sync_usb && app->auth_usb && app->trust_path[0]) {
             (void)hicar_trust_store_load(hicar_auth_get_trust_store(app->auth_usb), app->trust_path);
         }

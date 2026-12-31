@@ -30,6 +30,7 @@ import org.osgi.framework.BundleContext;
  *       GET /audio/focus?conn=<167|156|168>
  *       GET /audio/release[?conn=168]
  *       GET /audio/force_release?conn=112  (alias /audio/force-release)
+ *       GET /mic/route?op=<start|stop>&conn=<169|159|113>  (pure uplink MS_PH_UL, never fades)
  *       GET /audio/hfp_yield[?mode=session|call]
  *       GET /audio/hfp_restore
  *       GET /audio/status                  (JSON diagnostics)
@@ -43,6 +44,11 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
     static final int DEFAULT_CONN = 167;
     static final int SPEECH_CONN = 168;
     static final int STUCK_ANN_SDS_CONN = 112;
+    /* Pure uplink MS_PH_UL speech input channels verified in P2878 AudioTableCreatorVW */
+    static final int MIC_CONN_MIC6 = 169;
+    static final int MIC_CONN_MIC3 = 159;
+    static final int MIC_CONN_SDS_UL = 113;
+    static final long DEFAULT_MIC_FUSE_TIMEOUT_MS = 50000L;
 
     private static final String SVC_AM = "org.dsi.ifc.audio.DSIAudioManagement";
     private static final String LSN_AM = "org.dsi.ifc.audio.DSIAudioManagementListener";
@@ -155,6 +161,18 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
     private volatile long lastLateBtYieldMs = 0L;
     private volatile int lateBtYieldCount = 0;
 
+    /* Pure uplink MIC route tracking (conn=169 MIC6 / 159 MIC3 / 113 SDS_UL -> MS_PH_UL) */
+    private volatile boolean micRouteHeld = false;
+    private volatile int micRouteConn = -1;
+    private volatile long micRouteSinceMs = 0L;
+    private volatile int lastMicStartConn = -1;
+    private volatile int lastMicErrConn = -1;
+    private volatile int lastMicErrCode = 0;
+    private volatile long micRouteStartCount = 0L;
+    private volatile long micRouteStopCount = 0L;
+    private volatile long micRouteRejectCount = 0L;
+    private volatile long micRouteFuseCount = 0L;
+
     /* :6036 channel diagnostics & first-packet timestamps */
     private final long startTimeMs = System.currentTimeMillis();
     private volatile int reqCount = 0;
@@ -191,6 +209,8 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
     long stuckAnnRetryCooldownMs = 15000L;
     int stuckAnnMaxRetries = 2;
     long lateBtYieldCooldownMs = 3000L;
+    long micRouteWaitMs = 450L;
+    long micRouteFuseTimeoutMs = DEFAULT_MIC_FUSE_TIMEOUT_MS;
     String noHfpYieldFlagPath = NO_HFP_YIELD_FLAG;
     String noSessionHfpYieldFlagPath = NO_SESSION_HFP_YIELD_FLAG;
     String noAnnHealFlagPath = NO_ANN_HEAL_FLAG;
@@ -350,6 +370,9 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
                 try {
                     checkStuckAnnOnce();
                 } catch (Throwable ignored) {}
+                try {
+                    checkMicRouteFuseOnce();
+                } catch (Throwable ignored) {}
             }
         }
     }
@@ -442,6 +465,9 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
         } catch (Throwable ignored) {}
         try {
             if (bound) {
+                if (micRouteHeld && micRouteConn > 0) {
+                    stopMicRoute(micRouteConn, "stop");
+                }
                 if (heldConn > 0) {
                     releaseFocus();
                 } else if (heldSpeechConn > 0) {
@@ -534,6 +560,24 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
                 String reason = parseQueryString(query, "reason", "http");
                 String body = forceReleaseConn(relConn, reason);
                 sendText(out, "200 OK", body);
+            } else if ("/mic/route".equals(path)) {
+                String op = parseQueryString(query, "op", "start");
+                int micConn = parseQueryInt(query, "conn", -1);
+                if (!isAllowedMicConn(micConn) && ("start".equals(op) || micConn > 0)) {
+                    micRouteRejectCount++;
+                    ProbeLog.log("[AF6036] REJECTED forbidden /mic/route conn=" + micConn + " op=" + op);
+                    sendText(out, "403 Forbidden", "ERR: mic_conn_forbidden conn=" + micConn + " allowed=169,159,113");
+                } else if ("stop".equals(op)) {
+                    sendText(out, "200 OK", stopMicRoute(micConn, "http"));
+                } else if ("start".equals(op)) {
+                    int[] statusOut = new int[] { 200 };
+                    String body = startMicRoute(micConn, statusOut);
+                    String statusLine = (statusOut[0] == 409) ? "409 Conflict"
+                        : ((statusOut[0] == 503) ? "503 Service Unavailable" : "200 OK");
+                    sendText(out, statusLine, body);
+                } else {
+                    sendText(out, "400 Bad Request", "ERR: unknown /mic/route op=" + op);
+                }
             } else if ("/audio/hfp_yield".equals(path)) {
                 String mode = parseQueryString(query, "mode", "call");
                 String body = yieldHfpForCall(mode);
@@ -755,6 +799,11 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
         sb.append(",\"forceRelCount\":").append(forceReleaseCount);
         sb.append(",\"forceRelOk\":").append(forceReleaseOkCount);
         sb.append(",\"stuckAnnHeals\":").append(stuckAnnHealCount);
+        sb.append(",\"micRouteHeld\":").append(micRouteHeld);
+        sb.append(",\"micRouteConn\":").append(micRouteConn);
+        sb.append(",\"micRouteStart\":").append(micRouteStartCount);
+        sb.append(",\"micRouteStop\":").append(micRouteStopCount);
+        sb.append(",\"micRouteFuse\":").append(micRouteFuseCount);
         sb.append(",\"lastEvent\":\"").append(escapeJson(lastEvent)).append("\"}");
         return sb.toString();
     }
@@ -1357,6 +1406,9 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
             } else if ("startConnection".equals(name) && args != null && args.length >= 1) {
                 int c = HmiReflect.toInt(args[0], -1);
                 lastStartConn = c;
+                if (isAllowedMicConn(c)) {
+                    lastMicStartConn = c;
+                }
                 lastEvent = "startConn(" + c + ")";
                 if (c > 0 && c == pendingConn && !isSpeechAnnConn(c) && heldConn <= 0) {
                     heldConn = c;
@@ -1365,6 +1417,11 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
             } else if ("stopConnection".equals(name) && args != null && args.length >= 1) {
                 int c = HmiReflect.toInt(args[0], -1);
                 lastStopConn = c;
+                if (micRouteHeld && c == micRouteConn) {
+                    micRouteHeld = false;
+                    micRouteConn = -1;
+                    micRouteSinceMs = 0L;
+                }
                 lastEvent = "stopConn(" + c + ")";
                 ProbeLog.log("[AF6036] CB stopConnection conn=" + c);
             } else if ("pauseConnection".equals(name) && args != null && args.length >= 1) {
@@ -1376,6 +1433,10 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
                 int c = HmiReflect.toInt(args[0], -1);
                 int err = HmiReflect.toInt(args[2], -1);
                 lastErrCode = err;
+                if (isAllowedMicConn(c)) {
+                    lastMicErrConn = c;
+                    lastMicErrCode = err;
+                }
                 lastEvent = "errConn(" + c + ",code=" + err + ")";
                 ProbeLog.log("[AF6036] CB errorConnection conn=" + c + " err=" + err);
             } else if ("updateTrustedDevices".equals(name) && args != null && args.length >= 1 && args[0] != null) {
@@ -2082,6 +2143,139 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
             + ", ent=" + activeEntConn + ") -> auto force-releasing");
         forceReleaseConn(STUCK_ANN_SDS_CONN, "watchdog");
         return true;
+    }
+
+    static boolean isAllowedMicConn(int conn) {
+        return conn == MIC_CONN_MIC6 || conn == MIC_CONN_MIC3 || conn == MIC_CONN_SDS_UL;
+    }
+
+    boolean isMicRouteHeld() { return micRouteHeld; }
+    int getMicRouteConn() { return micRouteConn; }
+    long getMicRouteStartCount() { return micRouteStartCount; }
+    long getMicRouteStopCount() { return micRouteStopCount; }
+    long getMicRouteRejectCount() { return micRouteRejectCount; }
+    long getMicRouteFuseCount() { return micRouteFuseCount; }
+    void setMicRouteSinceMsForTest(long ts) { this.micRouteSinceMs = ts; }
+
+    String startMicRoute(int conn) {
+        return startMicRoute(conn, null);
+    }
+
+    String startMicRoute(int conn, int[] httpStatusOut) {
+        if (!isAllowedMicConn(conn)) {
+            micRouteRejectCount++;
+            if (httpStatusOut != null && httpStatusOut.length > 0) httpStatusOut[0] = 403;
+            return "ERR: mic_conn_forbidden conn=" + conn + " allowed=169,159,113";
+        }
+        synchronized (lock) {
+            if (!ensureBoundLocked() || mReqConn == null) {
+                if (httpStatusOut != null && httpStatusOut.length > 0) httpStatusOut[0] = 503;
+                return "ERR: DSIAudioManagement not bound yet";
+            }
+            int curAct = activeConn;
+            boolean extMicBusy = isAllowedMicConn(curAct) && !(micRouteHeld && micRouteConn == curAct);
+            if (curAct == 162 || curAct == 154 || curAct == 168 || extMicBusy) {
+                micRouteRejectCount++;
+                if (httpStatusOut != null && httpStatusOut.length > 0) httpStatusOut[0] = 409;
+                ProbeLog.log("[AF6036] mic_route conn=" + conn + " YIELDED to activeConn=" + curAct);
+                return "ERR: mic_route yield activeConn=" + curAct;
+            }
+            if (micRouteHeld && micRouteConn == conn) {
+                micRouteSinceMs = System.currentTimeMillis();
+                if (httpStatusOut != null && httpStatusOut.length > 0) httpStatusOut[0] = 200;
+                return "OK: mic_route reused conn=" + conn;
+            }
+            if (micRouteHeld && micRouteConn > 0 && micRouteConn != conn && mRelConn != null) {
+                int oldC = micRouteConn;
+                micRouteHeld = false;
+                micRouteConn = -1;
+                micRouteSinceMs = 0L;
+                try {
+                    mRelConn.invoke(amSvc, new Object[] { new Integer(oldC), new Integer(0) });
+                } catch (Throwable ignored) {}
+                ProbeLog.log("[AF6036] mic_route released prev conn=" + oldC + " before conn=" + conn);
+            }
+            lastMicStartConn = -1;
+            lastMicErrConn = -1;
+            lastMicErrCode = 0;
+            micRouteStartCount++;
+            try {
+                // Pure uplink MS_PH_UL route: requestConnection ONLY, NEVER fadeToConnection!
+                if (reqConnArity == 3) {
+                    mReqConn.invoke(amSvc, new Object[] { new Integer(conn), new Integer(0), new Integer(0) });
+                } else {
+                    mReqConn.invoke(amSvc, new Object[] { new Integer(conn), new Integer(0) });
+                }
+            } catch (Throwable t) {
+                if (httpStatusOut != null && httpStatusOut.length > 0) httpStatusOut[0] = 500;
+                ProbeLog.log("[AF6036] mic_route req conn=" + conn + " err: " + HmiReflect.describeErr(t));
+                return "ERR: mic_route invoke " + HmiReflect.describeErr(t);
+            }
+            long deadline = System.currentTimeMillis() + micRouteWaitMs;
+            while (System.currentTimeMillis() < deadline) {
+                if (lastMicErrConn == conn && lastMicErrCode != 0) break;
+                if (lastMicStartConn == conn) break;
+                try { Thread.sleep(pollStepMs); } catch (InterruptedException e) { break; }
+            }
+            if (lastMicErrConn == conn && lastMicErrCode != 0) {
+                // NEVER call releaseConnection when requestConnection failed with errCode != 0
+                lastEvent = "micErr(" + conn + "," + lastMicErrCode + ")";
+                ProbeLog.log("[AF6036] mic_route conn=" + conn + " errorConnection err=" + lastMicErrCode);
+                if (httpStatusOut != null && httpStatusOut.length > 0) httpStatusOut[0] = 200;
+                return "ERR: mic_route errConn=" + conn + " code=" + lastMicErrCode;
+            }
+            boolean confirmed = (lastMicStartConn == conn);
+            micRouteHeld = true;
+            micRouteConn = conn;
+            micRouteSinceMs = System.currentTimeMillis();
+            lastEvent = "micRoute(" + conn + ")";
+            ProbeLog.log("[AF6036] mic_route active conn=" + conn + " confirmed=" + confirmed);
+            if (httpStatusOut != null && httpStatusOut.length > 0) httpStatusOut[0] = 200;
+            return "OK: mic_route active conn=" + conn + " confirmed=" + confirmed;
+        }
+    }
+
+    String stopMicRoute(int conn, String reason) {
+        synchronized (lock) {
+            if (!micRouteHeld || micRouteConn <= 0) {
+                return "OK: mic_route noop";
+            }
+            if (conn > 0 && conn != micRouteConn) {
+                return "OK: mic_route noop held=" + micRouteConn;
+            }
+            int rel = micRouteConn;
+            micRouteHeld = false;
+            micRouteConn = -1;
+            micRouteSinceMs = 0L;
+            if (!bound || amSvc == null || mRelConn == null) {
+                return "OK: mic_route cleared=" + rel + " unbound";
+            }
+            try {
+                mRelConn.invoke(amSvc, new Object[] { new Integer(rel), new Integer(0) });
+                micRouteStopCount++;
+                lastEvent = "micStop(" + rel + ")";
+                ProbeLog.log("[AF6036] mic_route released conn=" + rel + " reason=" + reason);
+                return "OK: mic_route released=" + rel + " reason=" + reason;
+            } catch (Throwable t) {
+                ProbeLog.log("[AF6036] mic_route release err conn=" + rel + ": " + HmiReflect.describeErr(t));
+                return "ERR: mic_route release " + HmiReflect.describeErr(t);
+            }
+        }
+    }
+
+    boolean checkMicRouteFuseOnce() {
+        if (!micRouteHeld || micRouteConn <= 0 || micRouteSinceMs <= 0L) return false;
+        long now = System.currentTimeMillis();
+        long limit = (micRouteFuseTimeoutMs >= 50L) ? micRouteFuseTimeoutMs : DEFAULT_MIC_FUSE_TIMEOUT_MS;
+        if (now >= micRouteSinceMs && (now - micRouteSinceMs) >= limit) {
+            long stuckMs = now - micRouteSinceMs;
+            int c = micRouteConn;
+            micRouteFuseCount++;
+            ProbeLog.log("[AF6036] WARN mic_route conn=" + c + " held " + stuckMs + "ms >= fuse " + limit + "ms -> auto releasing");
+            stopMicRoute(c, "fuse");
+            return true;
+        }
+        return false;
     }
 
     String releaseFocusConn(int targetConn) {

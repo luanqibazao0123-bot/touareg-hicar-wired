@@ -2406,6 +2406,29 @@ static void test_suite5_v12_regressions(void) {
         for (int w = 0; w < 50 && (cbs.nav_cnt < 1 || cbs.voice_last != 1); w++) hicar_sleep_ms(10u);
         CHECK(cbs.nav_cnt == 1 && cbs.voice_last == 1);
 
+        /* Issue #2 r5 regression: virtualModem(523) capability query defaults to errorCode=100003 + showCallUI=0 */
+        const char *j523 = "{\"service\":\"virtualModem\",\"subService\":\"capability\",\"command\":0}";
+        uint8_t vm_rec[192], vm_rx[512];
+        int nvm = hicar_dmsdp_encode_record(1u, 523, (const uint8_t *)j523, strlen(j523), vm_rec, sizeof(vm_rec));
+        CHECK(nvm > 0);
+        phone_dmsdp_send(cfd, true, k_key, vm_rec, (size_t)nvm);
+        int vm_rlen = phone_dmsdp_recv(cfd, true, k_key, vm_rx, sizeof(vm_rx));
+        CHECK(vm_rlen > 11);
+        uint32_t vm_mod = 0u;
+        int32_t vm_type = 0;
+        const uint8_t *vm_data = NULL;
+        size_t vm_dlen = 0u;
+        CHECK(hicar_dmsdp_decode_record(vm_rx, (size_t)vm_rlen, &vm_mod, &vm_type, &vm_data, &vm_dlen) == HICAR_OK);
+        CHECK(vm_mod == 1u && vm_type == 523 && vm_data != NULL && vm_dlen > 0u);
+        char vm_json[256];
+        CHECK(vm_dlen < sizeof(vm_json));
+        memcpy(vm_json, vm_data, vm_dlen);
+        vm_json[vm_dlen] = '\0';
+        CHECK(strstr(vm_json, "\"service\":\"virtualModem\"") != NULL);
+        CHECK(strstr(vm_json, "\"command\":1") != NULL);
+        CHECK(strstr(vm_json, "\"errorCode\":100003") != NULL);
+        CHECK(strstr(vm_json, "\"showCallUI\":0") != NULL);
+
         /* P1-3 test: Binary junk frame must NOT trigger spurious 200 OK */
         const uint8_t junk_bin[20] = { 'X', 'Y', 0x00, 0xFF, 0xFE, 0x01, 0x02, 0x03, 1,2,3,4,5,6,7,8,9,10,11,12 };
         phone_dmsdp_send(cfd, true, k_key, junk_bin, sizeof(junk_bin));

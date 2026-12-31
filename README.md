@@ -5,7 +5,7 @@
 <p>一根 U 盘，免拆免费<br><b>有线 + 无线 HiCar · 满屏投屏 · 小艺语音</b><br>适用于 2019–2023 款中规途锐（15 寸中控 + 12 寸全液晶仪表，MH2p 车机）</p>
 
 <p>
-  <a href="https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/latest"><b>下载最新正式版 v2.0.11</b></a> ·
+  <a href="https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/latest"><b>下载最新正式版 v2.0.12</b></a> ·
   <a href="#能不能装">能不能装</a> ·
   <a href="#安装">怎么装</a> ·
   <a href="#更新日志">更新日志</a> ·
@@ -25,10 +25,17 @@
 
 ## 更新日志
 
-### v2.0.12-issue3-r9（测试版，2026-12-29）
-- 修复有线重连 `code=17`、小艺麦克风端口/路由、微信通话静音与蓝牙 HFP 放行。
-- 鸿蒙 7.0 已适配（Pura X Max 典藏版实测），配合奥睿科 BTA-508 蓝牙棒可无线连接。
-- 已知问题：蓝牙通话还没有完全解决。测试版下载见 [Releases](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases)。
+### v2.0.12（正式版，2026-12-31）
+- **合入全部分支优化（#1 / #2 / #3 / #4）**：
+  - 有线重连 STS `code=17` 自愈与身份轮换（HarmonyOS 7.0 免删记录重连）；
+  - 全屏居中/偏移裁剪自动归一化与 `[59,16]` 重连粘性保持（弹窗/空调/R 档 0ms 让位）；
+  - 输入法单击双字符修复（`on_veh_touch` anti-double-tap 状态机）；
+  - 小艺麦克风彻底打通（`speaker1` UDP 7204 让出 TCP 7202 给 `mic1` + 内置 `:6036/mic/route` `MIC6 conn=169`）+ 修正回应音量被 `-12 dB` 压低；
+  - 微信/VoIP 通话下行防静音，挂断后自动清理 `MODEM_CALL`/`IP_CALL` 恢复音乐音量；
+  - 默认开启原厂蓝牙 HFP 透传 + `virtualModem (523)` 默认回 `100003, showCallUI=0`（逃生开关见 [`CHANGELOG.md`](CHANGELOG.md)）。
+- **新增 HiCar 仪表投屏资料（SHM V2）**：`hicar_cluster_shm` 旁路（有线/无线同源代码路径）+ [`docs/cluster-projection.md`](docs/cluster-projection.md) 规范与实拍图。
+- **无线提示修正**：如实说明途锐 P2878 无独立 5GHz 切换开关，代码自动跟随 `bcm0` 真实信道（2.4GHz 兼容）。
+- **说明**：默认 HFP 透传与 `virtualModem(523)` 的组合行为仍建议实车回测确认；默认 DPI 保持 `220`（可在 `video.conf` 自调为 `160`）。
 
 ### v2.0.11（正式版，2026-12-24）
 - 修复小艺语音音量太小、静音看门狗误触、开机首启加载防护。
@@ -79,7 +86,7 @@
   - **Nearby 控制通道**（TCP 40001，`0x7F` 明文帧 + TLV）→ **HiChain 认证**（业务 19，TCP 40002，PAKE/STS 首次绑定与快速回连，AES-128-CTR 会话密钥）→ **DMSDP 通道**（业务 20，TCP 40003/40004）→ **HiSight**（RTSP + H.264 视频 + UIBC 触控反控，车机主动 TCP 连接手机）。
   - 完整规范见 [`docs/HICAR_WIRE_SPEC.md`](docs/HICAR_WIRE_SPEC.md)（108 KB，含全部字节偏移、魔数、TLV 标签、多项式、测试向量）。
 - **Tegra K1 硬件解码 + 原生视口融合**：声明 `1664×736@60fps`（16 像素对齐，命中 HarmonyOS `lg` 宽屏卡片布局），直连 QNX 硬件解码器，锁 H.264/AVC 编码。
-- **USB 双模蓝牙 Hub + 5GHz Wi-Fi 并存**：RTL8761B（`0BDA:8771`）蓝牙 Hub、bcm0 5GHz Wi-Fi AP、BT HFP 来电唤醒、`:6036` 扫码配对等多通道协同，覆盖有线数据传输与无线音频/近场场景。
+- **USB 双模蓝牙 Hub + Wi-Fi 并存**：RTL8761B（`0BDA:8771`，如奥睿科 BTA-508）蓝牙 Hub、bcm0 SoftAP（自动探测真实信道，兼容途锐 P2878 2.4GHz Ch6）、BT HFP 透传、`:6036` 扫码配对与 `/mic/route` 上行路由协同。
 - **原厂交互无缝集成**：多点触控 + UIBC 反控、方向盘按键联动、日夜模式与挡位/车速传感器同步，隐藏闲置 MirrorLink 图标（`/tmp/hicar_show_mirrorlink` 一键还原）。
 - **仪表投屏旁路（Display 4 / SHM V2）**：`hicar_cluster_shm` 提供无锁、零阻塞（`<5 μs`）的 H.264 Annex-B 共享内存旁路（`/cluster_h264_shm`，`2,097,184 B`，`"SEQ2"` / `"HC"` / `src=3`），与 CarPlay、ICCOA 三协议自动让位；协议规范、配置开关与实车效果图见 [`docs/cluster-projection.md`](docs/cluster-projection.md)。
 - **三协议零冲突共存**：绝对不触碰 Apple `0x05AC`，与 CarPlay、ICCOA CarLink 自动检测与让位；皮肤包将第 3 槽位 MirrorLink 原位换标为 HiCar 图标，三图标同框。
@@ -128,7 +135,7 @@ flowchart LR
 | 项目 | 说明 |
 |---|---|
 | **已验证车型与车机** | 2019–2023 大众途锐 CR7（MH2p / QNX 6.6，实车验证固件 `MH2p_CN_VWG36_P2878`） |
-| **已验证连接方式** | 有线：原厂中控 USB 数据口（USB CDC-NCM）；无线：奥睿科 BTA-508 蓝牙棒 + 5GHz Wi-Fi，上车自动连接 |
+| **已验证连接方式** | 有线：原厂中控 USB 数据口（USB CDC-NCM）；无线：奥睿科 BTA-508（`RTL8761B`）蓝牙棒 + 车机 `bcm0` Wi-Fi，上车自动连接 |
 | **支持手机系统** | HarmonyOS 3.0 / 4.x、HarmonyOS NEXT 5.0 / 6.0 / **7.0（Pura X Max 典藏版已适配，无线可连接）** |
 | **支持手机品牌** | 华为（VID `0x12D1`）、荣耀（VID `0x339B`）支持有线 HiCar 的机型 |
 | **原厂 CarPlay 共存** | 完全共存；iPhone 有线/无线接入时自动让位，不修改 Apple `0x05AC` 配置 |
@@ -171,12 +178,12 @@ python tools/build_host_tests.py
 
 ## 安装
 
-> 首选 **U 盘免拆直刷**：免拆机、免 SSH，插盘即刷。刷机包下载自 [Release v2.0.11](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/tag/v2.0.11)。
+> 首选 **U 盘免拆直刷**：免拆机、免 SSH，插盘即刷。刷机包下载自 [Release v2.0.12](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/tag/v2.0.12)。
 
 ### 方式一：U 盘免拆直刷（推荐）
 
 1. **准备 U 盘**：全新、空白、容量 ≤ 32 GB 的 **FAT32** U 盘（不要 exFAT / NTFS，不要往旧安装盘上覆盖解压）。
-2. **解压到根目录**：下载 [touareg_hicar_usb_v2.0.11.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.11/touareg_hicar_usb_v2.0.11.zip)，把全部内容解压到 U 盘**第一层根目录**，确保第一层直接能看到 `Data/`、`Meta/`、`Mods/`、`Logs/`（不要多套一层文件夹；macOS 请清理自动生成的 `._*` 和 `.DS_Store`）。
+2. **解压到根目录**：下载 [touareg_hicar_usb_v2.0.12.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.12/touareg_hicar_usb_v2.0.12.zip)，把全部内容解压到 U 盘**第一层根目录**，确保第一层直接能看到 `Data/`、`Meta/`、`Mods/`、`Logs/`（不要多套一层文件夹；macOS 请清理自动生成的 `._*` 和 `.DS_Store`）。
 3. **上车插盘自动安装**：
    - 安全弹出 U 盘 → 启动车辆（确保全过程不断电）→ 插入**前排扶手箱或中控下方的数据 USB 口**（后排仅充电口不可用，勿接拓展坞）。
    - 约 10 秒后车机自动进入更新界面并重启安装（全程约 2–3 分钟，期间切勿拔盘或熄火）。
@@ -186,7 +193,7 @@ python tools/build_host_tests.py
    - 用高速数据线连接车机前排原厂数据 USB 口；首次连接按手机弹窗确认 6 位 PIN 授权，后续插线自动免码无感重连。
    - 支持 `1664×736@60fps` 宽屏卡片布局、多指触控缩放、方向盘切歌/接挂电话、短按语音键唤醒小艺、5 连击顶部状态栏应急撤防。
 
-**一键无损卸载**：下载 [touareg_hicar_uninstall_usb_v2.0.9.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.11/touareg_hicar_uninstall_usb_v2.0.9.zip) 解压到 FAT32 盘根目录插车刷一次即可（若与 ICCOA CarLink 共存，会自动保留其配置不被误删）；或在刷机盘 `Mods/VW_HiCar/` 内新建空文件 `uninstall.txt` 再插车刷一次。
+**一键无损卸载**：下载 [touareg_hicar_uninstall_usb_v2.0.12.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.12/touareg_hicar_uninstall_usb_v2.0.12.zip) 解压到 FAT32 盘根目录插车刷一次即可（若与 ICCOA CarLink 共存，会自动保留其配置不被误删）；或在刷机盘 `Mods/VW_HiCar/` 内新建空文件 `uninstall.txt` 再插车刷一次。
 
 ### 遇到问题？先导出日志发给我，我来帮你看
 

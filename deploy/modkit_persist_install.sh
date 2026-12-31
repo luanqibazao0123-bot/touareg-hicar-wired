@@ -177,6 +177,10 @@ export_usb_logs_if_requested() {
         ifconfig -a 2>&1 || true
         echo "--- pfctl -sr (ncm0 / bcm0 / block) ---"
         pfctl -sr 2>&1 | awk '/ncm0|bcm0|block/ {print}' || true
+        echo "--- Head Unit Firmware ---"
+        for vf in /mnt/system/img_ver.txt /mnt/persist_new/img_ver.txt; do
+            [ -f "$vf" ] && { echo "[$vf]"; awk 'NR<=10 {print}' "$vf" 2>/dev/null || true; }
+        done
         echo "--- usb -v ---"
         usb -v 2>&1 || true
     } > "$FOUND_DIR/system_snapshot.txt" 2>&1

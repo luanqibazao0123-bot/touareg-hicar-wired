@@ -123,6 +123,8 @@ int  hicar_trust_store_save(const hicar_trust_store_t *ts, const char *path);
 
 int  hicar_trust_store_put_identity(hicar_trust_store_t *ts, const hicar_trust_identity_t *id);
 int  hicar_trust_store_put_peer(hicar_trust_store_t *ts, const hicar_trust_peer_t *peer);
+size_t hicar_trust_store_remove_identity(hicar_trust_store_t *ts, const char *auth_id);
+size_t hicar_trust_store_remove_peer(hicar_trust_store_t *ts, const char *auth_id);
 
 const hicar_trust_identity_t *hicar_trust_store_find_identity(const hicar_trust_store_t *ts,
                                                               const uint8_t service_id[32],
@@ -241,6 +243,29 @@ bool hicar_auth_is_active_reconnect(const hicar_auth_t *auth);
 
 /** Pre-set the 6-digit wireless pairing PIN (matching QR code / popup). Pass NULL/"" to clear. */
 int  hicar_auth_set_wireless_pin(hicar_auth_t *auth, const char *pin6);
+
+/**
+ * Enable/disable wired-only self-healing for Issue #3/#1 (inform_error code=17
+ * while waiting for STS M18). Enabled by default in wired mode; disable with
+ * /tmp/hicar_no_sts_code17_repair. Never affects wireless mode and is capped
+ * at 3 consecutive attempts per peer.
+ */
+void hicar_auth_set_sts_code17_repair(hicar_auth_t *auth, bool enable);
+bool hicar_auth_is_sts_code17_repair_enabled(const hicar_auth_t *auth);
+
+/**
+ * Experimental Issue #3 r6: enable/disable wired-only identity rotation + trust
+ * prune request when STS code=17 persists AFTER a forced PAKE re-pair attempt
+ * was ignored by the phone. Disable via /tmp/hicar_no_code17_id_rotate.
+ */
+void hicar_auth_set_code17_id_rotate(hicar_auth_t *auth, bool enable);
+bool hicar_auth_is_code17_id_rotate_enabled(const hicar_auth_t *auth);
+
+/**
+ * Consume pending code=17 identity rotation request (one-shot).
+ * Returns true and writes peer authId into out_peer_id if rotation is requested.
+ */
+bool hicar_auth_consume_code17_id_rotate(hicar_auth_t *auth, char *out_peer_id, size_t out_cap);
 
 /** Associate peer Bluetooth MAC ("AA:BB:CC:DD:EE:FF") so trust.json persists it for auto-reconnect. */
 int  hicar_auth_set_peer_bt_mac(hicar_auth_t *auth, const char *peer_bt_mac);

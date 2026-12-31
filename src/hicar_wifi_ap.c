@@ -2324,7 +2324,7 @@ int hicar_wifi_ap_refresh_info(hicar_wifi_ap_t *ap, hicar_wifi_ap_info_t *out) {
         }
         if (info.freq_mhz >= 2400u && info.freq_mhz < 2500u) {
             HICAR_LOGW(TAG, "SoftAP %s (%s) is running on 2.4GHz Ch%d (%uMHz); "
-                            "compatible fallback enabled - switch car WLAN hotspot to 5GHz for higher frame rate",
+                            "compatible fallback enabled (Touareg P2878 has no separate 5GHz toggle)",
                        info.iface, matched_path, info.channel, (unsigned)info.freq_mhz);
         }
     }

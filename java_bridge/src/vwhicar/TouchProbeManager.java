@@ -31,6 +31,7 @@ final class TouchProbeManager implements Runnable, HmiViewProbe.EventCallback {
     private final SteeringKeyBridge keyBridge;
     private final HicarSupervisor hicarSup;
     private final File flagBigTileInteractive;
+    private final File flagBigTilePassthrough;
     private final long bootDelayMs;
     private final long pollIntervalMs;
 
@@ -61,8 +62,8 @@ final class TouchProbeManager implements Runnable, HmiViewProbe.EventCallback {
     private boolean lastNative59Active = false;
     private boolean lastRealCarplayBusy = false;
     private boolean lastIccoaPeerBusy = false;
-    private volatile boolean bigTileInteractiveCached = false;
-    private boolean lastBigTileInteractive = false;
+    private volatile boolean bigTileInteractiveCached = true;
+    private boolean lastBigTileInteractive = true;
     private boolean lastInterceptFlagPresent = false;
     private String lastBlockReason = "none";
 
@@ -78,6 +79,7 @@ final class TouchProbeManager implements Runnable, HmiViewProbe.EventCallback {
         this.keyBridge = keyBridge;
         this.hicarSup = hicarSup;
         this.flagBigTileInteractive = new File(tmpDir, "hicar_bigtile_interactive");
+        this.flagBigTilePassthrough = new File(tmpDir, "hicar_bigtile_passthrough");
         this.bootDelayMs = bootDelayMs;
         this.pollIntervalMs = pollIntervalMs;
         if (this.hmiProbe != null) {
@@ -320,9 +322,21 @@ final class TouchProbeManager implements Runnable, HmiViewProbe.EventCallback {
         }
     }
 
+    private boolean computeBigTileInteractive() {
+        // Issue #3/#1: On P2878, HiCar can land in Cm_429C BigTile (423,173,1276x570, viewState=2).
+        // Default to interactive touch inside the [16,59] crop rect so tapping HiCar works immediately
+        // (outside rect, top bar, y>=830 climate bar, popups/reverse still pass through untouched).
+        // Opt out back to passthrough via /tmp/hicar_bigtile_passthrough.
+        if (flagBigTilePassthrough.exists()) {
+            return false;
+        }
+        return true;
+    }
+
     public void run() {
         filter.refreshFlags();
-        bigTileInteractiveCached = flagBigTileInteractive.exists();
+        bigTileInteractiveCached = computeBigTileInteractive();
+        lastBigTileInteractive = bigTileInteractiveCached;
         ProbeLog.log("VWHicarBridge v2.0.0 started (Java=" + System.getProperty("java.version")
             + " VM=" + System.getProperty("java.vm.name")
             + " defaultZone=(" + filter.getZoneX() + "," + filter.getZoneY() + ","
@@ -436,7 +450,8 @@ final class TouchProbeManager implements Runnable, HmiViewProbe.EventCallback {
     synchronized boolean installOnDevice(Object im, Object dev, Object hdl, Class listenerIface) throws Exception {
         if (hooked) return true;
         filter.refreshFlags();
-        bigTileInteractiveCached = flagBigTileInteractive.exists();
+        bigTileInteractiveCached = computeBigTileInteractive();
+        lastBigTileInteractive = bigTileInteractiveCached;
 
         lastStage = "resolveDeviceMethods";
         Method addM = HmiReflect.findMethodByNameAndArity(dev.getClass(), "addInputDeviceListener", 1);
@@ -538,7 +553,7 @@ final class TouchProbeManager implements Runnable, HmiViewProbe.EventCallback {
     void pollRuntimeSwitches(long nowMs) {
         filter.refreshFlags();
         filter.reloadRectIfChanged();
-        boolean btInterNow = flagBigTileInteractive.exists();
+        boolean btInterNow = computeBigTileInteractive();
         bigTileInteractiveCached = btInterNow;
         if (udp != null) {
             udp.reloadPortIfChanged();
@@ -554,6 +569,10 @@ final class TouchProbeManager implements Runnable, HmiViewProbe.EventCallback {
             boolean iccoaBusyNow = nativeHost.isIccoaPeerActive();
             if (n59Now != lastNative59Active || btInterNow != lastBigTileInteractive
                     || cpBusyNow != lastRealCarplayBusy || iccoaBusyNow != lastIccoaPeerBusy) {
+                if (btInterNow != lastBigTileInteractive) {
+                    ProbeLog.log("[BIGTILE] interactive=" + btInterNow
+                        + " (optout=hicar_bigtile_passthrough legacyFlag=" + flagBigTileInteractive.exists() + ")");
+                }
                 lastNative59Active = n59Now;
                 lastBigTileInteractive = btInterNow;
                 lastRealCarplayBusy = cpBusyNow;
@@ -677,6 +696,13 @@ final class TouchProbeManager implements Runnable, HmiViewProbe.EventCallback {
             sb.append("native59=").append(nativeHost.getStateSummary()).append('\n');
             sb.append("native59_active=").append(nativeHost.isActive()).append('\n');
             sb.append("native59_confirmed=").append(nativeHost.isDisplay59Confirmed()).append('\n');
+            if (hmiProbe != null) {
+                sb.append("crop_fix_enabled=").append(hmiProbe.isCropFixEnabled()).append('\n');
+                sb.append("dm_front_enabled=").append(hmiProbe.isDmFrontEnabled()).append('\n');
+                sb.append("dm_front_active=").append(hmiProbe.isDmFrontActive()).append('\n');
+                sb.append("centered_crop_promoted=").append(hmiProbe.isCenteredCropPromoted()).append('\n');
+                sb.append("unit_centered_carlife_box=").append(hmiProbe.isUnitCenteredCarlifeBox()).append('\n');
+            }
             sb.append("real_carplay_busy=").append(nativeHost.isRealDeviceBusy()).append('\n');
             sb.append("real_carplay_src=").append(nativeHost.getRealBusySource()).append('\n');
             sb.append("iccoa_peer_busy=").append(nativeHost.isIccoaPeerActive()).append('\n');

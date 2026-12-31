@@ -1733,6 +1733,7 @@ public final class HicarBridgeTest {
         int initialEntConn = 21;
         int curEntConn = 21;
         boolean failNext167 = false;
+        int failMicConn = -1;
         boolean pauseNext168 = false;
         boolean startOnlyNoFade168 = false;
         boolean hfpBlocked104 = false;
@@ -1775,6 +1776,11 @@ public final class HicarBridgeTest {
             if (failNext167 && conn == 167) {
                 failNext167 = false;
                 listener.errorConnection(conn, amp, 5);
+                return;
+            }
+            if (failMicConn == conn) {
+                failMicConn = -1;
+                listener.errorConnection(conn, amp, 2);
                 return;
             }
             if (pauseNext168 && conn == 168) {
@@ -3376,6 +3382,413 @@ public final class HicarBridgeTest {
         }
     }
 
+    private static void testIssue3BigTileInteractiveAndPromote() throws Throwable {
+        File td = makeTempDir("issue3_bigtile");
+        DatagramSocket rx = new DatagramSocket(0);
+        rx.setSoTimeout(300);
+        try {
+            int port = rx.getLocalPort();
+            writeText(new File(td, "hicar_udp_port"), Integer.toString(port));
+            writeText(new File(td, "hicar_probe_intercept"), "1\n");
+            writeText(new File(td, "hicar_native59_enable"), "1\n");
+
+            ProbeLog.setPathsForTest(new File(td, "probe.log").getPath(), new File(td, "probe.state").getPath());
+            TouchZoneFilter filter = new TouchZoneFilter(td.getPath());
+            UdpTouchForwarder udp = new UdpTouchForwarder(td.getPath());
+            udp.setPortForTest(port);
+            HmiViewProbe hmiProbe = new HmiViewProbe(null, td.getPath(), 0L);
+            CarlifeNativeHost host = new CarlifeNativeHost(null, hmiProbe, udp, td.getPath());
+            TouchProbeManager mgr = new TouchProbeManager(
+                null, filter, udp, hmiProbe, host, null, null, td.getPath(), 0L, 50L);
+
+            Field fAct = CarlifeNativeHost.class.getDeclaredField("active");
+            fAct.setAccessible(true);
+            fAct.setBoolean(host, true);
+            Field fConf = CarlifeNativeHost.class.getDeclaredField("display59Confirmed");
+            fConf.setAccessible(true);
+            fConf.setBoolean(host, true);
+            Field fGranted = CarlifeNativeHost.class.getDeclaredField("setModeVideoGranted");
+            fGranted.setAccessible(true);
+            fGranted.setBoolean(host, true);
+            Field fStartSvc = CarlifeNativeHost.class.getDeclaredField("startServiceReceived");
+            fStartSvc.setAccessible(true);
+            fStartSvc.setBoolean(host, true);
+            long t0 = System.currentTimeMillis();
+            Field fStartAt = CarlifeNativeHost.class.getDeclaredField("startServiceAtMs");
+            fStartAt.setAccessible(true);
+            fStartAt.setLong(host, t0);
+
+            // Simulate P2878 Cm_429C BigTile crop (423,173,1276x570, viewState=2)
+            hmiProbe.handleSetCropping59(423, 173, 1276, 570, t0);
+            hmiProbe.handleShowDisplayables(new int[] { 16, 59 });
+            check(hmiProbe.getViewState59() == UdpTouchForwarder.VIEW_STATE_BIGTILE,
+                "423,173,1276x570 MUST classify as VIEW_STATE_BIGTILE");
+
+            // 1. Default (NO hicar_bigtile_passthrough flag): BigTile MUST be interactive (not blocked!)
+            mgr.pollRuntimeSwitches(t0 + 500L);
+            check(!filter.isOverlaySuspended(),
+                "default BigTile MUST NOT be suspended by bigtile_passthrough");
+            check(filter.evaluateMode(t0 + 500L) == TouchZoneFilter.MODE_INTERCEPT,
+                "default BigTile with intercept flag MUST enter MODE_INTERCEPT (blockedBy="
+                + filter.describeBlockReason(t0 + 500L) + ")");
+            TouchZoneFilter.Decision inDec = filter.decide(
+                TouchZoneFilter.GESTURE_TAP, 0, 800, 400, t0 + 510L);
+            check(inDec.swallow && inDec.inZone && inDec.relX == 377 && inDec.relY == 227,
+                "BigTile tap inside (423,173,1276x570) swallowed with mapped rel=(377,227)");
+            TouchZoneFilter.Decision outDec = filter.decide(
+                TouchZoneFilter.GESTURE_TAP, 0, 100, 400, t0 + 520L);
+            check(!outDec.swallow && !outDec.inZone,
+                "BigTile tap outside crop rect passes through to OEM");
+            TouchZoneFilter.Decision barDec = filter.decide(
+                TouchZoneFilter.GESTURE_TAP, 0, 800, 900, t0 + 530L);
+            check(!barDec.swallow,
+                "bottom climate bar y>=830 ALWAYS passes through in BigTile");
+
+            // 2. Escape hatch (/tmp/hicar_bigtile_passthrough) reverts to passthrough OBS mode
+            File flagPass = new File(td, "hicar_bigtile_passthrough");
+            writeText(flagPass, "1\n");
+            mgr.pollRuntimeSwitches(t0 + 600L);
+            check(filter.isOverlaySuspended() && "bigtile_passthrough".equals(filter.getOverlayReason()),
+                "hicar_bigtile_passthrough flag restores bigtile_passthrough suspension");
+            check(filter.evaluateMode(t0 + 600L) == TouchZoneFilter.MODE_OBSERVE,
+                "hicar_bigtile_passthrough drops mode to OBSERVE");
+
+            // Removing escape hatch restores interactive touch
+            flagPass.delete();
+            mgr.pollRuntimeSwitches(t0 + 700L);
+            check(!filter.isOverlaySuspended()
+                && filter.evaluateMode(t0 + 700L) == TouchZoneFilter.MODE_INTERCEPT,
+                "removing hicar_bigtile_passthrough restores BigTile INTERCEPT");
+
+            // 3. setCropping(0, 59) normalization (Issue #1/#3 centered small + Issue #4 shifted full)
+            // 3a. Must NOT touch OEM CarPlay/ICCOA when virtualHiCarActive=false
+            Object[] centeredArgs = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1276), new Integer(570),
+                new Integer(423), new Integer(173), new Integer(1276), new Integer(570)
+            };
+            check(!hmiProbe.maybeFixSetCropping59Args(centeredArgs),
+                "crop fix MUST NOT touch setCropping when virtualHiCarActive=false");
+            check(((Integer) centeredArgs[6]).intValue() == 423
+                && ((Integer) centeredArgs[8]).intValue() == 1276,
+                "inactive crop fix leaves args unchanged");
+
+            // 3b. Active virtual HiCar normalizes Issue #1/#3 (423,173,1276x570) + clipped src
+            hmiProbe.setVirtualHiCarActive(true);
+            check(hmiProbe.maybeFixSetCropping59Args(centeredArgs),
+                "centered small (423,173,1276x570) MUST be corrected while virtualHiCarActive=true");
+            check(((Integer) centeredArgs[2]).intValue() == 0
+                && ((Integer) centeredArgs[3]).intValue() == 0
+                && ((Integer) centeredArgs[4]).intValue() == 1672
+                && ((Integer) centeredArgs[5]).intValue() == 748,
+                "clipped src=(0,0,1276x570) expanded to (0,0,1672x748)");
+            check(((Integer) centeredArgs[6]).intValue() == 240
+                && ((Integer) centeredArgs[7]).intValue() == 80
+                && ((Integer) centeredArgs[8]).intValue() == 1672
+                && ((Integer) centeredArgs[9]).intValue() == 748,
+                "dst normalized to standard fullscreen (240,80,1672x748)");
+            hmiProbe.handleSetCropping59(
+                ((Integer) centeredArgs[6]).intValue(),
+                ((Integer) centeredArgs[7]).intValue(),
+                ((Integer) centeredArgs[8]).intValue(),
+                ((Integer) centeredArgs[9]).intValue(), t0 + 800L);
+            check(hmiProbe.getViewState59() == UdpTouchForwarder.VIEW_STATE_FULLSCREEN,
+                "normalized (240,80,1672x748) classifies as VIEW_STATE_FULLSCREEN");
+
+            // 3c. Issue #4 shifted fullscreen (395,80,1525x720) -> (240,80,1672x748)
+            Object[] shiftedArgs = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(395), new Integer(80), new Integer(1525), new Integer(720)
+            };
+            check(hmiProbe.maybeFixSetCropping59Args(shiftedArgs),
+                "Issue #4 shifted fullscreen (395,80,1525x720) MUST be corrected");
+            check(((Integer) shiftedArgs[6]).intValue() == 240
+                && ((Integer) shiftedArgs[7]).intValue() == 80
+                && ((Integer) shiftedArgs[8]).intValue() == 1672
+                && ((Integer) shiftedArgs[9]).intValue() == 748,
+                "Issue #4 dst normalized to (240,80,1672x748)");
+
+            // 3d. Issue #2 normal fullscreen (240,84,1680x751) MUST NOT be altered
+            Object[] normalArgs = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(240), new Integer(84), new Integer(1680), new Integer(751)
+            };
+            check(!hmiProbe.maybeFixSetCropping59Args(normalArgs),
+                "Issue #2 normal fullscreen (240,84,1680x751) MUST be left untouched");
+
+            // 3e. Tiny thumbnail/widget (e.g. 640x360) MUST NOT be altered
+            Object[] tinyArgs = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(640), new Integer(360),
+                new Integer(100), new Integer(100), new Integer(640), new Integer(360)
+            };
+            check(!hmiProbe.maybeFixSetCropping59Args(tinyArgs),
+                "small thumbnail (640x360) MUST be left untouched");
+
+            // 3f. Escape hatch (/tmp/hicar_no_crop_fix) disables normalization cleanly
+            File flagNoCrop = new File(td, "hicar_no_crop_fix");
+            writeText(flagNoCrop, "1\n");
+            Object[] optOutArgs = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1276), new Integer(570),
+                new Integer(423), new Integer(173), new Integer(1276), new Integer(570)
+            };
+            check(!hmiProbe.isCropFixEnabled() && !hmiProbe.maybeFixSetCropping59Args(optOutArgs),
+                "hicar_no_crop_fix disables setCropping normalization");
+            flagNoCrop.delete();
+            check(hmiProbe.isCropFixEnabled(), "removing hicar_no_crop_fix re-enables normalization");
+
+            // 4. [59, 16] front-order promotion for stock unpatched Cm_429C (r4 fix for r3 peephole clip)
+            final int[] dmCalls = new int[2]; // [0]=show, [1]=crop
+            final int[] lastShowOrder = new int[2];
+            final int[] lastCropDst = new int[4];
+            final class FakeDmSvc {
+                public void showDisplayables(int d, int[] ids, int sid) {
+                    dmCalls[0]++;
+                    if (ids != null && ids.length >= 2) {
+                        lastShowOrder[0] = ids[0];
+                        lastShowOrder[1] = ids[1];
+                    } else if (ids != null && ids.length == 1) {
+                        lastShowOrder[0] = ids[0];
+                        lastShowOrder[1] = -1;
+                    }
+                }
+                public void setCropping(int d, int cid, int sx, int sy, int sw, int sh,
+                                        int dx, int dy, int dw, int dh) {
+                    dmCalls[1]++;
+                    lastCropDst[0] = dx;
+                    lastCropDst[1] = dy;
+                    lastCropDst[2] = dw;
+                    lastCropDst[3] = dh;
+                }
+            }
+            FakeDmSvc fakeDm = new FakeDmSvc();
+            Method mFakeShow = FakeDmSvc.class.getMethod("showDisplayables",
+                new Class[] { Integer.TYPE, int[].class, Integer.TYPE });
+            Method mFakeCrop = FakeDmSvc.class.getMethod("setCropping",
+                new Class[] { Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE,
+                              Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE });
+            hmiProbe.setDmServiceForTest(fakeDm, mFakeShow, mFakeCrop);
+
+            // 4a. Centered small arms [59,16], then showDisplayables([16,59]) promotes cleanly
+            hmiProbe.setVirtualHiCarActive(true);
+            Object[] r4Centered = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(423), new Integer(173), new Integer(1276), new Integer(570)
+            };
+            check(hmiProbe.maybeFixSetCropping59Args(r4Centered) && hmiProbe.isCenteredCropPromoted(),
+                "r4 centered-small MUST arm centeredCropPromoted");
+            int[] origShow = new int[] { 16, 59 };
+            Object[] showArgs = new Object[] { new Integer(0), origShow, new Integer(7) };
+            check(hmiProbe.maybePromoteShowDisplayablesArgs(showArgs, t0 + 1000L),
+                "r4 MUST promote [16,59] -> [59,16] for stock unpatched Cm_429C");
+            int[] promoted = (int[]) showArgs[1];
+            check(promoted[0] == 59 && promoted[1] == 16 && origShow[0] == 16 && origShow[1] == 59,
+                "promoted array is [59,16] without mutating caller's original array");
+            check(hmiProbe.isDmFrontActive(), "dmFrontActive MUST be true after promotion");
+            hmiProbe.handleShowDisplayables(promoted);
+
+            // 4b. Post-show reassert locks [59,16] + (240,80,1672x748) after 80ms
+            hmiProbe.syncDmFrontState(t0 + 1050L);
+            check(dmCalls[0] == 0 && dmCalls[1] == 0, "reassert waits 80ms before invoking dmSvc");
+            hmiProbe.syncDmFrontState(t0 + 1100L);
+            check(dmCalls[0] == 1 && lastShowOrder[0] == 59 && lastShowOrder[1] == 16
+                && dmCalls[1] == 1 && lastCropDst[0] == 240 && lastCropDst[1] == 80
+                && lastCropDst[2] == 1672 && lastCropDst[3] == 748,
+                "reassert invokes showDisplayables([59,16]) + setCropping(240,80,1672x748)");
+
+            // 4c. Popup / power-off yields [16,59] immediately, then restores [59,16] when cleared
+            hmiProbe.updateBacklightOff(true, "test_bl_off");
+            check(!hmiProbe.isDmFrontActive() && lastShowOrder[0] == 16 && lastShowOrder[1] == 59,
+                "overlay/backlight-off immediately yields back to [16,59]");
+            Object[] blockedShowArgs = new Object[] { new Integer(0), new int[] { 16, 59 }, new Integer(8) };
+            check(!hmiProbe.maybePromoteShowDisplayablesArgs(blockedShowArgs, t0 + 1200L),
+                "incoming [16,59] MUST stay behind HMI while overlay/backlight-off is active");
+            hmiProbe.updateBacklightOff(false, "test_bl_on");
+            check(hmiProbe.isDmFrontActive() && lastShowOrder[0] == 59 && lastShowOrder[1] == 16,
+                "clearing overlay/backlight-off restores [59,16] unclipped fullscreen");
+
+            // 4d. RVC [16,17] MUST NEVER be reordered
+            Object[] rvcArgs = new Object[] { new Integer(0), new int[] { 16, 17 }, new Integer(9) };
+            check(!hmiProbe.maybePromoteShowDisplayablesArgs(rvcArgs, t0 + 1300L),
+                "RVC [16,17] MUST never be reordered");
+            check(!hmiProbe.isDmFrontActive(), "RVC [16,17] clears dmFrontActive");
+
+            // 4e. Issue #4 shifted fullscreen MUST keep [16,59] (no Z-order flip)
+            Object[] r4Shifted = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(395), new Integer(80), new Integer(1525), new Integer(720)
+            };
+            check(hmiProbe.maybeFixSetCropping59Args(r4Shifted) && !hmiProbe.isCenteredCropPromoted(),
+                "Issue #4 shifted-full MUST fix dst without arming [59,16]");
+            Object[] showShiftArgs = new Object[] { new Integer(0), new int[] { 16, 59 }, new Integer(10) };
+            check(!hmiProbe.maybePromoteShowDisplayablesArgs(showShiftArgs, t0 + 1400L),
+                "Issue #4 shifted-full keeps OEM [16,59] Z-order");
+
+            // 4f. Issue #2 normal fullscreen MUST keep [16,59] untouched
+            Object[] r4Normal = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(240), new Integer(84), new Integer(1680), new Integer(751)
+            };
+            check(!hmiProbe.maybeFixSetCropping59Args(r4Normal) && !hmiProbe.isCenteredCropPromoted(),
+                "Issue #2 normal fullscreen leaves args and Z-order untouched");
+
+            // 4g. Escape hatch (/tmp/hicar_no_dm_front) falls back to UNCLIPPED centered-small (423,173,1276x570)
+            File flagNoFront = new File(td, "hicar_no_dm_front");
+            writeText(flagNoFront, "1\n");
+            Object[] noFrontCentered = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(423), new Integer(173), new Integer(1276), new Integer(570)
+            };
+            check(!hmiProbe.isDmFrontEnabled() && !hmiProbe.maybeFixSetCropping59Args(noFrontCentered)
+                && ((Integer) noFrontCentered[6]).intValue() == 423
+                && ((Integer) noFrontCentered[8]).intValue() == 1276,
+                "hicar_no_dm_front MUST keep centered-small unclipped at (423,173,1276x570)");
+            flagNoFront.delete();
+
+            // 4h. Session end restores [16,59] cleanly, AND preserves unitHasCenteredCarlifeBox!
+            Object[] r4EndCentered = new Object[] {
+                new Integer(0), new Integer(59),
+                new Integer(0), new Integer(0), new Integer(1672), new Integer(748),
+                new Integer(423), new Integer(173), new Integer(1276), new Integer(570)
+            };
+            check(hmiProbe.maybeFixSetCropping59Args(r4EndCentered), "re-arm centered-small");
+            Object[] showEndArgs = new Object[] { new Integer(0), new int[] { 16, 59 }, new Integer(11) };
+            check(hmiProbe.maybePromoteShowDisplayablesArgs(showEndArgs, t0 + 1500L), "re-promote [59,16]");
+            hmiProbe.setVirtualHiCarActive(false);
+            check(!hmiProbe.isDmFrontActive() && !hmiProbe.isCenteredCropPromoted()
+                && hmiProbe.isUnitCenteredCarlifeBox()
+                && lastShowOrder[0] == 16 && lastShowOrder[1] == 59,
+                "setVirtualHiCarActive(false) restores [16,59] while preserving unitHasCenteredCarlifeBox");
+
+            // 4i. r5 REGRESSION: Reconnect where CachingDisplayManager SKIPS setCropping(0,59)
+            // MUST still re-arm centeredCropPromoted and promote [16,59] -> [59,16]!
+            hmiProbe.handleShowDisplayables(new int[] { 16 });
+            int callsShowBefore = dmCalls[0];
+            int callsCropBefore = dmCalls[1];
+            hmiProbe.setVirtualHiCarActive(true);
+            check(hmiProbe.isCenteredCropPromoted() && hmiProbe.isUnitCenteredCarlifeBox(),
+                "r5 reconnect MUST re-arm centeredCropPromoted even without new setCropping");
+            Object[] reconnShowArgs = new Object[] { new Integer(0), new int[] { 16, 59 }, new Integer(12) };
+            check(hmiProbe.maybePromoteShowDisplayablesArgs(reconnShowArgs, t0 + 2000L),
+                "r5 reconnect showDisplayables([16,59]) MUST promote -> [59,16] without setCropping");
+            int[] reconnPromoted = (int[]) reconnShowArgs[1];
+            check(reconnPromoted[0] == 59 && reconnPromoted[1] == 16 && hmiProbe.isDmFrontActive(),
+                "r5 reconnect promoted array is [59,16] and dmFrontActive=true");
+            hmiProbe.handleShowDisplayables(reconnPromoted);
+            hmiProbe.syncDmFrontState(t0 + 2100L);
+            check(dmCalls[0] == callsShowBefore + 1 && lastShowOrder[0] == 59 && lastShowOrder[1] == 16
+                && dmCalls[1] == callsCropBefore + 1 && lastCropDst[0] == 240 && lastCropDst[1] == 80
+                && lastCropDst[2] == 1672 && lastCropDst[3] == 748,
+                "r5 reconnect reassert locks [59,16] + (240,80,1672x748)");
+
+            // 4j. Opt-out /tmp/hicar_no_dm_front mid-boot restores raw unclipped (423,173,1276x570)
+            writeText(flagNoFront, "1\n");
+            hmiProbe.syncDmFrontState(t0 + 2200L);
+            check(!hmiProbe.isDmFrontActive() && lastShowOrder[0] == 16 && lastShowOrder[1] == 59
+                && lastCropDst[0] == 423 && lastCropDst[1] == 173
+                && lastCropDst[2] == 1276 && lastCropDst[3] == 570,
+                "r5 opt-out hicar_no_dm_front restores [16,59] AND raw centered rect (423,173,1276x570)");
+            flagNoFront.delete();
+            hmiProbe.setVirtualHiCarActive(false);
+            hmiProbe.setVirtualHiCarActive(true);
+            check(hmiProbe.isCenteredCropPromoted(), "removing hicar_no_dm_front re-arms on next reconnect");
+            hmiProbe.setVirtualHiCarActive(false);
+
+            hmiProbe.stop();
+            udp.close();
+        } finally {
+            rx.close();
+            deleteTree(td);
+        }
+    }
+
+    private static void testIssue3MicRouteController() throws Exception {
+        AudioFocusServer srv = null;
+        try {
+            FakeAudioManagement fakeAm = new FakeAudioManagement();
+            FakeAudioDsiProxy fakeProxy = new FakeAudioDsiProxy(fakeAm);
+            srv = new AudioFocusServer(null, null, 0);
+            srv.micRouteWaitMs = 150L;
+            srv.micRouteFuseTimeoutMs = 60L;
+            srv.pollStepMs = 5L;
+            srv.setTestHooks(fakeProxy, HicarBridgeTest.class.getClassLoader());
+            srv.start();
+            int port = srv.getBoundPort();
+
+            // 1. Strict whitelist: reject 167/112/120 with HTTP 403 before touching DSIAudioManagement
+            String bad167 = httpGetLocal(port, "/mic/route?op=start&conn=167");
+            check(bad167.indexOf("403 Forbidden") >= 0, "conn=167 must be rejected 403, got " + bad167);
+            String bad112 = httpGetLocal(port, "/mic/route?op=start&conn=112");
+            check(bad112.indexOf("403 Forbidden") >= 0, "conn=112 must be rejected 403, got " + bad112);
+            String bad120 = httpGetLocal(port, "/mic/route?op=start&conn=120");
+            check(bad120.indexOf("403 Forbidden") >= 0, "conn=120 must be rejected 403, got " + bad120);
+            check(fakeProxy.getServiceCount == 0 && srv.getMicRouteRejectCount() == 3L,
+                "forbidden mic conns must not bind DSIAudioManagement");
+
+            // 2. start(169) calls requestConnection(169,0,0) and NEVER fadeToConnection!
+            String ok169 = httpGetLocal(port, "/mic/route?op=start&conn=169");
+            check(ok169.indexOf("200 OK") >= 0 && httpBody(ok169).indexOf("OK: mic_route active conn=169 confirmed=true") == 0,
+                "start 169 must confirm, got " + ok169);
+            check(srv.isMicRouteHeld() && srv.getMicRouteConn() == 169, "micRoute held=169");
+            check(fakeAm.calls.contains("req:169,0,0"), "must invoke req:169,0,0");
+            check(!fakeAm.calls.contains("fade:169,0"), "PURE uplink MUST NEVER call fadeToConnection(169)!");
+
+            // 3. Idempotent reuse
+            int reqCountBefore = fakeAm.calls.size();
+            String reuse = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=169"));
+            check(reuse.indexOf("OK: mic_route reused conn=169") == 0, "reuse 169, got " + reuse);
+            check(fakeAm.calls.size() == reqCountBefore, "reuse must not send duplicate DSI req");
+
+            // 4. Switching 169 -> 159 releases old 169 first
+            String sw159 = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=159"));
+            check(sw159.indexOf("OK: mic_route active conn=159 confirmed=true") == 0, "switch 159, got " + sw159);
+            check(fakeAm.calls.contains("rel:169,0") && fakeAm.calls.contains("req:159,0,0"),
+                "switch must release 169 before requesting 159, calls=" + fakeAm.calls);
+            check(srv.getMicRouteConn() == 159, "held conn must now be 159");
+
+            // 5. stop(159) releases cleanly
+            String st159 = httpBody(httpGetLocal(port, "/mic/route?op=stop&conn=159"));
+            check(st159.indexOf("OK: mic_route released=159") == 0, "stop 159, got " + st159);
+            check(!srv.isMicRouteHeld() && srv.getMicRouteConn() == -1, "cleared after stop");
+
+            // 6. errorConnection on 113 MUST NOT trigger releaseConnection(113)
+            fakeAm.calls.clear();
+            fakeAm.failMicConn = 113;
+            String err113 = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=113"));
+            check(err113.indexOf("ERR: mic_route errConn=113 code=2") == 0, "err 113 reported, got " + err113);
+            check(!srv.isMicRouteHeld(), "failed mic route must not stay held");
+            check(!fakeAm.calls.contains("rel:113,0"), "failed req must NEVER call releaseConnection(113)");
+
+            // 7. 50s safety fuse (tuned to 60ms) releases stuck mic route automatically
+            fakeAm.calls.clear();
+            String ok113 = httpBody(httpGetLocal(port, "/mic/route?op=start&conn=113"));
+            check(ok113.indexOf("OK: mic_route active conn=113") == 0, "start 113 ok, got " + ok113);
+            srv.setMicRouteSinceMsForTest(System.currentTimeMillis() - 100L);
+            check(srv.checkMicRouteFuseOnce(), "fuse must fire when held >= limit");
+            check(!srv.isMicRouteHeld() && srv.getMicRouteFuseCount() == 1L && fakeAm.calls.contains("rel:113,0"),
+                "fuse must release conn=113 cleanly");
+
+            // 8. Status JSON includes micRoute fields
+            String stJson = httpBody(httpGetLocal(port, "/audio/status"));
+            check(stJson.indexOf("\"micRouteHeld\":false") >= 0 && stJson.indexOf("\"micRouteFuse\":1") >= 0,
+                "status json must report micRoute counters, got " + stJson);
+
+            // 9. Yield (409) during active call conn=162
+            fakeAm.listener.updateActiveConnection(162, 0, 1);
+            String yld = httpGetLocal(port, "/mic/route?op=start&conn=169");
+            check(yld.indexOf("409 Conflict") >= 0, "must yield during active call 162, got " + yld);
+        } finally {
+            if (srv != null) srv.stop();
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
         testTouchZoneAndBottomBar();
         testCrossUserEmergencyPanicFallback();
@@ -3403,6 +3816,8 @@ public final class HicarBridgeTest {
         testV20QrCodeEncoderAndSvg();
         testV20WirelessPairingHttpEndpoints();
         testV20ReadOnlyDsiBluetoothWakeupUdp();
+        testIssue3BigTileInteractiveAndPromote();
+        testIssue3MicRouteController();
         System.out.println("ALL HicarBridgeTest CHECKS PASSED (" + passed + " assertions)!");
     }
 }

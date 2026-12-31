@@ -93,6 +93,15 @@ int hicar_identity_init_defaults(hicar_identity_t *id);
 int hicar_identity_parse_mac(const char *str, uint8_t out_mac[6]);
 
 /**
+ * Derive a fresh locally-administered unicast BT MAC (02:xx:xx:xx:xx:xx)
+ * guaranteed distinct from 00:00:00:00:00:00, 02:00:00:00:00:00, and cur_mac.
+ * Used by experimental Issue #3 r6 code=17 identity rotation.
+ */
+int hicar_identity_generate_rotated_bt_mac(const uint8_t cur_mac[6],
+                                           const uint8_t rand_bytes[6],
+                                           uint8_t out_mac[6]);
+
+/**
  * Load key=value overrides from identity.conf (e.g. /mnt/persist_new/vw_hicar/identity.conf).
  * Supported keys: model_id, bt_mac, ncm_ip, nearby_port, short_name, tlv6_enc.
  * Re-derives device_id_bin/device_id_hex after applying overrides.
@@ -245,6 +254,9 @@ bool hicar_usb_ncm_is_ready(const hicar_usb_ncm_t *ctx);
 bool hicar_usb_ncm_is_apple_present(const hicar_usb_ncm_t *ctx);
 void hicar_usb_ncm_get_stats(const hicar_usb_ncm_t *ctx, hicar_usb_ncm_stats_t *out);
 const hicar_identity_t *hicar_usb_ncm_get_identity(const hicar_usb_ncm_t *ctx);
+
+/** Thread-safely replace head-unit identity used for subsequent 91B carInfo sends. */
+int  hicar_usb_ncm_set_identity(hicar_usb_ncm_t *ctx, const hicar_identity_t *id);
 
 /** Cleanly tear down ncm0 (`ifconfig ncm0 down; ifconfig ncm0 destroy`). */
 int  hicar_usb_ncm_teardown_iface(hicar_usb_ncm_t *ctx);

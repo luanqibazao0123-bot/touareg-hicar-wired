@@ -27,7 +27,7 @@ flowchart LR
     Interlock["三协议让位检测\n/tmp/cl_status & /tmp/iccoa_video_active"] -.->|"占用时 0ms 让位"| SHM
 ```
 
-> **说明**：本开源仓库包含**发送端完整实现**（`hicar_cluster_shm` 写入、SPS 尺寸解析、SPS/PPS 缓存、AU 结束符补齐、三协议让位与主机单元测试）；实际仪表上屏还需要仪表 Display 4 侧配备兼容 SHM V2（`"SEQ2"`、`src=3`）的 `cl_render` / `clusterd` v1.7+ 消费端。
+> **说明**：本开源仓库包含**发送端完整实现**（`hicar_cluster_shm` 写入、SPS 尺寸解析、SPS/PPS 缓存、AU 结束符补齐、三协议让位与主机单元测试），**有线与无线共用同一套 `HiSight → SHM V2` 旁路路径**（无线投仪表尚未单独标为实车回归）。默认安装配置 `deploy/cluster_map.conf` 为 `enabled=0`（保护未装仪表消费端的车机），如需启用请将 `/mnt/persist_new/vw_hicar/cluster_map.conf` 设为 `enabled=1`；实际仪表上屏需仪表 Display 4 侧配备兼容 SHM V2（`"SEQ2"`、`src=3`）的 `cl_render` / `clusterd` v1.7+ 消费端。
 
 ---
 
