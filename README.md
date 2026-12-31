@@ -64,6 +64,10 @@
   <img src="docs/media/hicar_usage_music.jpg" alt="大众途锐 CR7 车机 HiCar 投屏实车使用：音乐卡片播放 + 百度地图安装提示" width="80%">
   <br>
   <sub>HiCar 投屏实车使用：车机音乐卡片与手机同步播放，导航未安装时弹窗引导安装百度地图</sub>
+  <br><br>
+  <img src="docs/media/hicar_cluster_projection.jpg" alt="大众途锐 CR7 华为 HiCar 投屏全液晶仪表实车效果：15 寸中控与 12 寸全液晶仪表同步显示" width="80%">
+  <br>
+  <sub>HiCar 投仪表实车效果：15 寸中控与 12 寸全液晶仪表 Display 4 同步显示，详见 <a href="docs/cluster-projection.md">仪表投屏文档（SHM V2）</a></sub>
 </div>
 
 ---
@@ -77,6 +81,7 @@
 - **Tegra K1 硬件解码 + 原生视口融合**：声明 `1664×736@60fps`（16 像素对齐，命中 HarmonyOS `lg` 宽屏卡片布局），直连 QNX 硬件解码器，锁 H.264/AVC 编码。
 - **USB 双模蓝牙 Hub + 5GHz Wi-Fi 并存**：RTL8761B（`0BDA:8771`）蓝牙 Hub、bcm0 5GHz Wi-Fi AP、BT HFP 来电唤醒、`:6036` 扫码配对等多通道协同，覆盖有线数据传输与无线音频/近场场景。
 - **原厂交互无缝集成**：多点触控 + UIBC 反控、方向盘按键联动、日夜模式与挡位/车速传感器同步，隐藏闲置 MirrorLink 图标（`/tmp/hicar_show_mirrorlink` 一键还原）。
+- **仪表投屏旁路（Display 4 / SHM V2）**：`hicar_cluster_shm` 提供无锁、零阻塞（`<5 μs`）的 H.264 Annex-B 共享内存旁路（`/cluster_h264_shm`，`2,097,184 B`，`"SEQ2"` / `"HC"` / `src=3`），与 CarPlay、ICCOA 三协议自动让位；协议规范、配置开关与实车效果图见 [`docs/cluster-projection.md`](docs/cluster-projection.md)。
 - **三协议零冲突共存**：绝对不触碰 Apple `0x05AC`，与 CarPlay、ICCOA CarLink 自动检测与让位；皮肤包将第 3 槽位 MirrorLink 原位换标为 HiCar 图标，三图标同框。
 - **安全护栏**：安装前 `FILE_SIZES` + `SHA256SUMS` + ELF/JAR 魔数 + MH2p 环境审计，NOR Flash 写前校验、只读回挂，一键无损卸载恢复原厂配置。
 
@@ -137,7 +142,7 @@ flowchart LR
 ```
 touareg-hicar-wired/
 ├── src/               # 核心 C11 协议栈源码（hicar_*.c/h）
-├── docs/              # HICAR_WIRE_SPEC.md 字节级线协议规范（108 KB）
+├── docs/              # HICAR_WIRE_SPEC.md 线协议规范、cluster-projection.md 仪表投屏规范与实拍图
 ├── third_party/       # 第三方开源库（cjson / ed25519 / faad2 / mbedtls）
 ├── tools/             # 构建与打包脚本（build_qnx.py / package_*.py）
 ├── deploy/            # 车机端安装 / 卸载 / 状态 / 回滚脚本
