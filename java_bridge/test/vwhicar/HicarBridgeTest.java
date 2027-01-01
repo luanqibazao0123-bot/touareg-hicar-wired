@@ -3869,13 +3869,67 @@ public final class HicarBridgeTest {
         ctrl.onNavMethodObserved("activateAutozoom", t0 + 12250L);
         check("hicar".equals(ctrl.getCurrentMode()), "non-map Display 4 must ignore OK double-tap");
 
-        // 7. Back on [58, 33] -> double tap switches hicar -> stock and emits rebind hint
+        // 7. Back on [58, 33] with live cluster_source.state active=1 -> double tap switches hicar -> stock
+        File srcState = new File(tmpDir, "cluster_source.state");
+        writeText(srcState, "source=hicar\nactive=1\n");
+        srcState.setLastModified(t0 + 15000L);
         probe.handleDisplay4ShowDisplayables(new int[] { 58, 33 });
         ctrl.onNavMethodObserved("activateAutozoom", t0 + 15000L);
         ctrl.onNavMethodObserved("activateAutozoom", t0 + 15250L);
-        check("stock".equals(ctrl.getCurrentMode()), "double-tap OK must switch hicar -> stock");
+        check("stock".equals(ctrl.getCurrentMode()), "double-tap OK must switch hicar -> stock when src active=1");
         File rebindFile = new File(tmpDir, "vwcn_rebind");
         check(rebindFile.exists(), "switching to stock must emit immediate vwcn_rebind hint");
+
+        // 7b. Custom skin [58] only (without 33) with saved mode=hicar but src active=0 -> re-assert hicar & clear vwcn_user_native
+        File modeTmpFile2 = new File(tmpDir, "hicar_cluster_mode");
+        writeText(modeTmpFile2, "mode=hicar\nseq=5\nupdated_ms=1\nsrc=conf\n");
+        writeText(srcState, "source=none\nactive=0\n");
+        srcState.setLastModified(t0 + 19000L);
+        File userNat = new File(tmpDir, "vwcn_user_native");
+        writeText(userNat, "1\n");
+        probe.handleDisplay4ShowDisplayables(new int[] { 58 });
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 19000L);
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 19250L);
+        check("hicar".equals(ctrl.getCurrentMode()),
+            "custom skin [58] with inactive source must re-assert hicar instead of flipping to stock");
+        check(!userNat.exists(), "switching to hicar must clear stale /tmp/vwcn_user_native");
+        srcState.delete();
+
+        // 7c. NavZoom bypass in HiCar mode vs unmodified pass-through in CarPlay mode
+        final int[] nzCalls = new int[] { 0 };
+        final int[] oemCalls = new int[] { 0 };
+        MockNavService oemNav = new MockNavService() {
+            public void activateAutozoom() { oemCalls[0]++; }
+            public void deactivateAutozoom() {}
+            public void incrementZoomIndex() {}
+            public void decrementZoomIndex() {}
+            public String echo(String v) { return "oem:" + v; }
+        };
+        MockNavService fakeNavZoom = new MockNavService() {
+            public void activateAutozoom() { nzCalls[0]++; oemNav.activateAutozoom(); }
+            public void deactivateAutozoom() {}
+            public void incrementZoomIndex() {}
+            public void decrementZoomIndex() {}
+            public String echo(String v) { return "nz:" + v; }
+        };
+        MockNavService chained = (MockNavService) ctrl.wrapNavZoomProxyForTest(
+            fakeNavZoom, oemNav, MockNavService.class);
+        // HiCar active + no CarPlay -> MUST bypass NavZoom and hit OEM delegate directly!
+        probe.setVirtualHiCarActive(true);
+        chained.activateAutozoom();
+        check(nzCalls[0] == 0 && oemCalls[0] == 1,
+            "HiCar mode must bypass vwcn.NavZoom OK state machine and forward ACK to OEM delegate");
+        // CarPlay active -> MUST call vwcn.NavZoom unmodified!
+        File clStBypass = new File(tmpDir, "cl_status");
+        writeText(clStBypass, "rx=1 fps=30\n");
+        clStBypass.setLastModified(System.currentTimeMillis());
+        chained.activateAutozoom();
+        check(nzCalls[0] == 1 && oemCalls[0] == 2,
+            "CarPlay mode must pass through to vwcn.NavZoom unmodified");
+        clStBypass.delete();
+        // Reset back to stock for step 8
+        ctrl.applyModeSwitch("stock", "test_reset", t0 + 21000L);
+        wrapped = (MockNavService) ctrl.wrapDelegateForTest(delegate, MockNavService.class);
 
         // 8. OEM CarPlay active (/tmp/cl_status rx=1) -> NEVER execute or steal keys; delegate still called
         File clStatus = new File(tmpDir, "cl_status");

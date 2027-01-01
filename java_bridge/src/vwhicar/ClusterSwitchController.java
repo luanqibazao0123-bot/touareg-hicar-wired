@@ -41,6 +41,7 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
     static final String MODE_HICAR = "hicar";
 
     static final int CLUSTER_MAP_DISPLAYABLE = 33;
+    static final int CLUSTER_CUSTOM_SKIN_DISPLAYABLE = 58;
 
     static final long DEACT_DELAY_MS = 200L;
     static final long DOUBLE_TAP_MIN_MS = 100L;
@@ -50,8 +51,8 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
     static final long MAP_COOLDOWN_MS = 2500L;
     static final long STALE_FLAG_MS = 6000L;
 
-    static final long DEFAULT_WAIT_NAVZOOM_MS = 45000L;
-    static final long DEFAULT_FORCE_WRAP_MS = 60000L;
+    static final long DEFAULT_WAIT_NAVZOOM_MS = 35000L;
+    static final long DEFAULT_FORCE_WRAP_MS = 55000L;
     static final long DEFAULT_POLL_MS = 100L;
     static final long DEFAULT_HOOK_CHECK_MS = 5000L;
 
@@ -74,6 +75,8 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
     private final File projOwnerFile;
     private final File offroadShownFile;
     private final File vwcnRebindFile;
+    private final File vwcnUserNativeFile;
+    private final File clusterSourceStateFile;
 
     private final long waitNavZoomMs;
     private final long forceWrapMs;
@@ -89,8 +92,10 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
     private String navIfaceClassName = NAV_IFACE_CLASS;
     private Field fNav = null;
     private Object delegate = null;
+    private Object navZoomInnerDelegate = null;
     private Object installedProxy = null;
     private volatile String navProxyStatus = "pending";
+    private volatile String navZoomBypassStatus = "n/a";
     private volatile String delegateClassName = "none";
 
     // Two-tap gesture state (guarded by this)
@@ -113,6 +118,7 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
     private volatile long carplayBlockedCount = 0L;
     private volatile long deactFilteredCount = 0L;
     private volatile long retryFilteredCount = 0L;
+    private volatile long navZoomBypassCount = 0L;
 
     ClusterSwitchController(BundleContext ctx, HmiViewProbe hmiProbe,
                             CarlifeNativeHost nativeHost, String tmpDir) {
@@ -151,6 +157,8 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
         this.projOwnerFile = new File(this.tmpDir, "proj_owner.state");
         this.offroadShownFile = new File(this.tmpDir, "v23_offroad_shown");
         this.vwcnRebindFile = new File(this.tmpDir, "vwcn_rebind");
+        this.vwcnUserNativeFile = new File(this.tmpDir, "vwcn_user_native");
+        this.clusterSourceStateFile = new File(this.tmpDir, "cluster_source.state");
 
         this.waitNavZoomMs = waitNavZoomMs;
         this.forceWrapMs = forceWrapMs;
@@ -171,7 +179,10 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
     /** Test-only hook to attach a direct delegate without touching static APIFactory. */
     Object wrapDelegateForTest(Object target, Class navIface) {
         this.delegate = target;
+        this.navZoomInnerDelegate = resolveNavZoomInnerDelegate(target);
         this.delegateClassName = (target != null) ? target.getClass().getName() : "none";
+        this.navZoomBypassStatus = (this.navZoomInnerDelegate != null) ? "ready"
+            : (isNavZoomProxy(target) ? "field_missing" : "n/a");
         Object p = Proxy.newProxyInstance(
             navIface.getClassLoader(),
             new Class[] { navIface },
@@ -179,6 +190,22 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
         );
         this.installedProxy = p;
         this.navProxyStatus = "wrapped_test";
+        return p;
+    }
+
+    /** Test-only hook to simulate a wrapped vwcn.NavZoom Proxy with an inner stock delegate. */
+    Object wrapNavZoomProxyForTest(Object navZoomProxy, Object innerStockDelegate, Class navIface) {
+        this.delegate = navZoomProxy;
+        this.navZoomInnerDelegate = innerStockDelegate;
+        this.delegateClassName = NAV_ZOOM_MARKER + "(Proxy)";
+        this.navZoomBypassStatus = (innerStockDelegate != null) ? "ready" : "field_missing";
+        Object p = Proxy.newProxyInstance(
+            navIface.getClassLoader(),
+            new Class[] { navIface },
+            this
+        );
+        this.installedProxy = p;
+        this.navProxyStatus = "wrapped_over_navzoom_test";
         return p;
     }
 
@@ -286,12 +313,17 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
             Object proxy = Proxy.newProxyInstance(pcl, new Class[] { navIface }, this);
             Object oldDelegate = delegate;
             delegate = cur;
+            navZoomInnerDelegate = isNavZoom ? resolveNavZoomInnerDelegate(cur) : null;
+            navZoomBypassStatus = isNavZoom
+                ? ((navZoomInnerDelegate != null) ? "ready" : "field_missing")
+                : "n/a";
             delegateClassName = isNavZoom ? (NAV_ZOOM_MARKER + "(Proxy)") : cur.getClass().getName();
             installedProxy = proxy;
             fNav.set(null, proxy);
             navProxyStatus = isNavZoom ? "wrapped_over_navzoom" : "wrapped_direct";
-            ProbeLog.log("[CL_SW] installed transparent NavigationService observer over "
-                + delegateClassName + (oldDelegate != null ? " (re-chained)" : ""));
+            ProbeLog.log("[CL_SW] installed NavigationService observer over "
+                + delegateClassName + " navZoomBypass=" + navZoomBypassStatus
+                + (oldDelegate != null ? " (re-chained)" : ""));
         } catch (Throwable t) {
             navProxyStatus = "hook_err:" + HmiReflect.describeErr(t);
             ProbeLog.log("[CL_SW] ensureNavProxyInstalled err: " + HmiReflect.describeErr(t));
@@ -309,6 +341,36 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
         } catch (Throwable ignored) {}
         installedProxy = null;
         delegate = null;
+        navZoomInnerDelegate = null;
+    }
+
+    private static Object resolveNavZoomInnerDelegate(Object obj) {
+        if (!isNavZoomProxy(obj)) return null;
+        try {
+            Object handler = Proxy.getInvocationHandler(obj);
+            if (handler == null) return null;
+            Field fd = handler.getClass().getDeclaredField("delegate");
+            fd.setAccessible(true);
+            return fd.get(handler);
+        } catch (Throwable t) {
+            ProbeLog.log("[CL_SW] resolveNavZoomInnerDelegate err: " + HmiReflect.describeErr(t));
+            return null;
+        }
+    }
+
+    /**
+     * When Huawei HiCar owns the OK double-tap (connected, CarPlay NOT active, ICCOA NOT active,
+     * offroad popup NOT shown, hard kill-switch NOT set), bypass vwcn.NavZoom's own double-tap
+     * state machine (which otherwise hijacks v23_idle custom skins because Rebind.streamHold != null)
+     * and forward straight to NavZoom.delegate (OEM NavigationService) so BAP Status ACK is preserved.
+     * In CarPlay / idle-no-HiCar / ICCOA / offroad modes, always call vwcn.NavZoom unmodified!
+     */
+    private boolean shouldBypassNavZoom(long nowMs, String methodName) {
+        if (navZoomInnerDelegate == null) return false;
+        if (!"activateAutozoom".equals(methodName) && !"deactivateAutozoom".equals(methodName)) {
+            return false;
+        }
+        return evaluateTriggerGate(nowMs, false) == null;
     }
 
     private ClassLoader resolveClassLoader() {
@@ -352,8 +414,13 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
             return "vwhicar.ClusterSwitchController[" + delegate + "]";
         }
 
-        Object target = delegate;
+        Object outerTarget = delegate;
         long now = System.currentTimeMillis();
+        boolean bypassed = shouldBypassNavZoom(now, name);
+        Object target = bypassed ? navZoomInnerDelegate : outerTarget;
+        if (bypassed) {
+            navZoomBypassCount++;
+        }
         Object result = null;
         Throwable thrown = null;
         if (target != null) {
@@ -455,9 +522,23 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
             cooldownUntil = ts + MAP_COOLDOWN_MS;
             doubleTapCount++;
             String cur = getCurrentMode();
-            String next = MODE_HICAR.equals(cur) ? MODE_STOCK : MODE_HICAR;
+            boolean srcActive = isClusterSourceHiCarActive(ts);
+            String next;
+            if (MODE_HICAR.equals(cur) && srcActive) {
+                next = MODE_STOCK;
+            } else if (MODE_HICAR.equals(cur) && !srcActive) {
+                // Saved mode is already "hicar" (e.g. conf enabled=1 or custom skin v23_idle occupies
+                // the cluster), so the stream is NOT actually live on Display 4 -> re-assert "hicar"
+                // instead of flipping backwards to "stock"!
+                next = MODE_HICAR;
+            } else {
+                next = MODE_HICAR;
+            }
             ProbeLog.log("[CL_SW] OK double-tap detected dt=" + dt + "ms act=" + act
-                + " d4=" + getDisplay4Summary() + " -> toggle " + cur + " => " + next);
+                + " d4=" + getDisplay4Summary() + " srcAct=" + srcActive
+                + " userNat=" + vwcnUserNativeFile.exists()
+                + " bypassNZ=" + navZoomBypassCount
+                + " -> toggle " + cur + " => " + next);
             return next;
         }
         okTapCount = 1;
@@ -491,14 +572,24 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
         if (!isHiCarConnected(nowMs)) {
             return "hicar_not_connected";
         }
-        // If Display 4 layer list has been observed, require map layer 33
+        // If Display 4 layer list has been observed, allow stock map (33) OR custom skin/projection (58)
         if (checkDisplay4Map && hmiProbe != null && hmiProbe.hasSeenDisplay4()) {
             int[] d4 = hmiProbe.getDisplay4Ids();
-            if (!containsInt(d4, CLUSTER_MAP_DISPLAYABLE)) {
+            if (!containsInt(d4, CLUSTER_MAP_DISPLAYABLE)
+                && !containsInt(d4, CLUSTER_CUSTOM_SKIN_DISPLAYABLE)) {
                 return "display4_not_map:" + formatIntArray(d4);
             }
         }
         return null;
+    }
+
+    private boolean isClusterSourceHiCarActive(long nowMs) {
+        if (!isFreshFile(clusterSourceStateFile, nowMs, STALE_FLAG_MS)) {
+            return false;
+        }
+        String txt = readSmallText(clusterSourceStateFile, 512);
+        if (txt == null) return false;
+        return txt.indexOf("source=hicar") >= 0 && txt.indexOf("active=1") >= 0;
     }
 
     boolean isCarPlayModeActive(long nowMs) {
@@ -642,9 +733,15 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
             lastSwitchReason = safeReason;
             lastSwitchMs = nowMs;
             switchSuccessCount++;
-            // When returning to stock map, hint VWClusterNav immediately instead of waiting 3s clusterd timeout
+            // When returning to stock map, hint VWClusterNav immediately instead of waiting 3s clusterd timeout;
+            // when entering HiCar projection, clear any stale /tmp/vwcn_user_native left by v23_idle custom skin.
             if (MODE_STOCK.equals(targetMode)) {
                 writeStockRebindHint(nowMs, nextSeq);
+            } else if (MODE_HICAR.equals(targetMode) && vwcnUserNativeFile.exists()) {
+                try {
+                    boolean del = vwcnUserNativeFile.delete();
+                    ProbeLog.log("[CL_SW] cleared stale vwcn_user_native for hicar switch: " + del);
+                } catch (Throwable ignored) {}
             }
             ProbeLog.log("[CL_SW] SWITCHED -> mode=" + targetMode + " seq=" + nextSeq
                 + " reason=" + safeReason + " tmp=" + tmpOk + " persist=" + persistOk);
@@ -678,6 +775,14 @@ final class ClusterSwitchController implements Runnable, InvocationHandler {
         sb.append(isIccoaActive(nowMs) ? "true" : "false");
         sb.append(",\"offroadShown\":");
         sb.append(offroadShownFile.exists() ? "true" : "false");
+        sb.append(",\"vwcnUserNative\":");
+        sb.append(vwcnUserNativeFile.exists() ? "true" : "false");
+        sb.append(",\"clusterSourceHiCarActive\":");
+        sb.append(isClusterSourceHiCarActive(nowMs) ? "true" : "false");
+        sb.append(",\"navZoomBypassStatus\":\"");
+        appendJsonEscaped(sb, navZoomBypassStatus);
+        sb.append("\",\"navZoomBypasses\":");
+        sb.append(navZoomBypassCount);
         sb.append(",\"hardDisabled\":");
         sb.append((noClusterFile.exists() || disableClusterFile.exists()) ? "true" : "false");
         sb.append(",\"clusterMapConfEnabled\":");
