@@ -194,6 +194,8 @@ final class HmiViewProbe implements Runnable {
     private volatile boolean climatePushupActive = false;
     private volatile String climatePushupReason = "none";
     private volatile boolean seenShowDisplayables = false;
+    private volatile boolean seenDisplay4 = false;
+    private volatile int[] display4Ids = null;
     private volatile boolean display59Visible = false;
     private volatile boolean hasCrop59 = false;
     private volatile int crop59X = TouchZoneFilter.DEFAULT_X;
@@ -258,6 +260,33 @@ final class HmiViewProbe implements Runnable {
             centeredCropPromoted = false;
             dmFrontUsedForSession = false;
             pendingDmFrontReassertMs = 0L;
+        }
+    }
+
+    boolean isVirtualHiCarActive() {
+        return virtualHiCarActive;
+    }
+
+    boolean hasSeenDisplay4() {
+        return seenDisplay4;
+    }
+
+    int[] getDisplay4Ids() {
+        int[] src = display4Ids;
+        if (src == null) return null;
+        int[] copy = new int[src.length];
+        System.arraycopy(src, 0, copy, 0, src.length);
+        return copy;
+    }
+
+    synchronized void handleDisplay4ShowDisplayables(int[] displayables) {
+        seenDisplay4 = true;
+        if (displayables == null) {
+            display4Ids = new int[0];
+        } else {
+            int[] copy = new int[displayables.length];
+            System.arraycopy(displayables, 0, copy, 0, displayables.length);
+            display4Ids = copy;
         }
     }
 
@@ -1757,6 +1786,9 @@ final class HmiViewProbe implements Runnable {
             if (dispId == 0 && callArgs[1] instanceof int[]) {
                 maybePromoteShowDisplayablesArgs(callArgs, System.currentTimeMillis());
                 handleShowDisplayables((int[]) callArgs[1]);
+            } else if (dispId == 4 && callArgs[1] instanceof int[]) {
+                // Strictly read-only observation for Display 4 instrument cluster map context
+                handleDisplay4ShowDisplayables((int[]) callArgs[1]);
             }
         }
     }

@@ -178,6 +178,11 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
     private volatile int reqCount = 0;
     private volatile int okCount = 0;
     private volatile int errCount = 0;
+    private volatile ClusterSwitchController clusterSwitch = null;
+
+    void setClusterSwitchController(ClusterSwitchController ctrl) {
+        this.clusterSwitch = ctrl;
+    }
     private volatile int speechReqCount = 0;
     private volatile int speechOkCount = 0;
     private volatile int hfpYieldCount = 0;
@@ -585,6 +590,26 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
             } else if ("/audio/hfp_restore".equals(path)) {
                 String body = restoreHfp();
                 sendText(out, "200 OK", body);
+            } else if ("/cluster/status".equals(path)) {
+                ClusterSwitchController cs = clusterSwitch;
+                if (cs == null) {
+                    sendJson(out, "503 Service Unavailable", "{\"ok\":false,\"error\":\"cluster_switch_unavailable\"}");
+                } else {
+                    sendJson(out, "200 OK", cs.formatStatusJson(System.currentTimeMillis()));
+                }
+            } else if ("/cluster/mode".equals(path)) {
+                ClusterSwitchController cs = clusterSwitch;
+                if (cs == null) {
+                    sendJson(out, "503 Service Unavailable", "{\"ok\":false,\"error\":\"cluster_switch_unavailable\"}");
+                } else {
+                    String setVal = parseQueryString(query, "set", "");
+                    StringBuffer json = new StringBuffer(256);
+                    int code = cs.handleHttpSetMode(setVal, System.currentTimeMillis(), json);
+                    String statusLine = (code == 200) ? "200 OK"
+                        : ((code == 400) ? "400 Bad Request"
+                        : ((code == 409) ? "409 Conflict" : "500 Internal Server Error"));
+                    sendJson(out, statusLine, json.toString());
+                }
             } else {
                 sendText(out, "404 Not Found", "ERR: unknown path " + path);
             }
@@ -659,6 +684,18 @@ final class AudioFocusServer implements Runnable, InvocationHandler {
         hdr.append("\r\nConnection: close\r\n\r\n");
         out.write(hdr.toString().getBytes("ISO-8859-1"));
         out.write(bodyBytes);
+        out.flush();
+    }
+
+    private static void sendJson(OutputStream out, String status, String body) throws IOException {
+        byte[] b = (body != null ? body : "{}").getBytes("UTF-8");
+        String hdr = "HTTP/1.1 " + status + "\r\n"
+            + "Content-Type: application/json; charset=utf-8\r\n"
+            + "Content-Length: " + b.length + "\r\n"
+            + "Cache-Control: no-store\r\n"
+            + "Connection: close\r\n\r\n";
+        out.write(hdr.getBytes("US-ASCII"));
+        out.write(b);
         out.flush();
     }
 

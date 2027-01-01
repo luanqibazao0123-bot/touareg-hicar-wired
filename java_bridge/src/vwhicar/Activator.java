@@ -20,6 +20,7 @@ public final class Activator implements BundleActivator {
     private HicarSupervisor hicarSup = null;
     private AudioFocusServer audioFocusServer = null;
     private BtHfpWakeupListener btWakeup = null;
+    private ClusterSwitchController clusterSwitch = null;
 
     public void start(BundleContext ctx) {
         try {
@@ -53,6 +54,15 @@ public final class Activator implements BundleActivator {
             } catch (Throwable ignored) {
                 btWakeup = null;
             }
+            // Transparent BAP NavigationService OK double-tap cluster toggle (isolated try/catch)
+            try {
+                clusterSwitch = new ClusterSwitchController(ctx, hmiProbe, nativeHost, "/tmp");
+                audioFocusServer.setClusterSwitchController(clusterSwitch);
+                clusterSwitch.start();
+            } catch (Throwable t) {
+                ProbeLog.log("[CL_SW] init err: " + t);
+                clusterSwitch = null;
+            }
         } catch (Throwable t) {
             ProbeLog.log("VWHicarBridge Activator.start err: " + t);
         }
@@ -61,6 +71,10 @@ public final class Activator implements BundleActivator {
     public void stop(BundleContext ctx) {
         try {
             ProbeLog.log("VWHicarBridge v2.0.0 Activator.stop");
+            if (clusterSwitch != null) {
+                try { clusterSwitch.stop(); } catch (Throwable ignored) {}
+                clusterSwitch = null;
+            }
             if (btWakeup != null) {
                 try { btWakeup.stop(); } catch (Throwable ignored) {}
                 btWakeup = null;

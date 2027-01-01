@@ -3789,6 +3789,135 @@ public final class HicarBridgeTest {
         }
     }
 
+    public interface MockNavService {
+        void activateAutozoom();
+        void deactivateAutozoom();
+        void incrementZoomIndex();
+        void decrementZoomIndex();
+        String echo(String v);
+    }
+
+    private static void testDoubleOkClusterSwitchController() throws Exception {
+        File tmpDir = makeTempDir("clsw_tmp");
+        File persistDir = makeTempDir("clsw_persist");
+        File appDir = makeTempDir("clsw_app");
+        HmiViewProbe probe = new HmiViewProbe(null, tmpDir.getPath(), 0L);
+        CarlifeNativeHost host = new CarlifeNativeHost(null, probe, null, tmpDir.getPath());
+        ClusterSwitchController ctrl = new ClusterSwitchController(
+            null, probe, host,
+            tmpDir.getPath(), persistDir.getPath(), appDir.getPath(),
+            0L, 0L, 100L, 5000L
+        );
+
+        // Transparent proxy pass-through check
+        final int[] calls = new int[] { 0, 0, 0, 0 };
+        MockNavService delegate = new MockNavService() {
+            public void activateAutozoom() { calls[0]++; }
+            public void deactivateAutozoom() { calls[1]++; }
+            public void incrementZoomIndex() { calls[2]++; }
+            public void decrementZoomIndex() { calls[3]++; }
+            public String echo(String v) { return "ok:" + v; }
+        };
+        MockNavService wrapped = (MockNavService) ctrl.wrapDelegateForTest(delegate, MockNavService.class);
+        check("ok:hi".equals(wrapped.echo("hi")), "proxy must pass through return values unmodified");
+
+        // Default cluster_map.conf enabled=0 -> stock
+        File conf = new File(appDir, "cluster_map.conf");
+        writeText(conf, "enabled=0\nkeep_video_in_bg=0\n");
+        check("stock".equals(ctrl.getCurrentMode()), "initial mode defaults to stock when conf enabled=0");
+
+        long t0 = System.currentTimeMillis();
+        // 1. HiCar NOT connected -> double tap ignored
+        probe.setVirtualHiCarActive(false);
+        probe.handleDisplay4ShowDisplayables(new int[] { 33 });
+        ctrl.onNavMethodObserved("activateAutozoom", t0);
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 250L);
+        check("stock".equals(ctrl.getCurrentMode()), "must NOT switch when HiCar is not connected");
+
+        // 2. HiCar connected + Display 4 [33] -> double tap switches stock -> hicar
+        probe.setVirtualHiCarActive(true);
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 1000L);
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 1250L);
+        check("hicar".equals(ctrl.getCurrentMode()), "double-tap OK must switch stock -> hicar");
+        File modeTmp = new File(tmpDir, "hicar_cluster_mode");
+        File modePersist = new File(persistDir, "cluster_mode.state");
+        check(modeTmp.exists() && "hicar".equals(ClusterSwitchController.readModeFromFile(modeTmp)),
+            "tmp mode file must record hicar");
+        check(modePersist.exists() && "hicar".equals(ClusterSwitchController.readModeFromFile(modePersist)),
+            "writable persist mode file must record hicar");
+
+        // 3. Cooldown filters immediate extra double-tap
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 2000L);
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 2250L);
+        check("hicar".equals(ctrl.getCurrentMode()), "cooldown must suppress bounce double-tap");
+
+        // 4. Up/Down trailing deactivateAutozoom must NOT count as OK tap
+        ctrl.onNavMethodObserved("deactivateAutozoom", t0 + 4000L);
+        ctrl.onNavMethodObserved("incrementZoomIndex", t0 + 4050L);
+        ctrl.step(t0 + 4300L);
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 4400L);
+        check("hicar".equals(ctrl.getCurrentMode()), "zoom-trailing deactivate must not trigger double-tap");
+
+        // 5. Same-direction 600ms BAP retry must NOT count as double-tap (reset via >2s wait)
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 8000L);
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 8600L);
+        check("hicar".equals(ctrl.getCurrentMode()), "600ms same-direction BAP retry must be ignored");
+
+        // 6. Display 4 not containing layer 33 -> ignored
+        probe.handleDisplay4ShowDisplayables(new int[] { 12 });
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 12000L);
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 12250L);
+        check("hicar".equals(ctrl.getCurrentMode()), "non-map Display 4 must ignore OK double-tap");
+
+        // 7. Back on [58, 33] -> double tap switches hicar -> stock and emits rebind hint
+        probe.handleDisplay4ShowDisplayables(new int[] { 58, 33 });
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 15000L);
+        ctrl.onNavMethodObserved("activateAutozoom", t0 + 15250L);
+        check("stock".equals(ctrl.getCurrentMode()), "double-tap OK must switch hicar -> stock");
+        File rebindFile = new File(tmpDir, "vwcn_rebind");
+        check(rebindFile.exists(), "switching to stock must emit immediate vwcn_rebind hint");
+
+        // 8. OEM CarPlay active (/tmp/cl_status rx=1) -> NEVER execute or steal keys; delegate still called
+        File clStatus = new File(tmpDir, "cl_status");
+        writeText(clStatus, "rx=1 fps=30\n");
+        clStatus.setLastModified(System.currentTimeMillis());
+        int prevAct = calls[0];
+        wrapped.activateAutozoom();
+        wrapped.activateAutozoom();
+        check(calls[0] == prevAct + 2, "CarPlay mode must forward all OK calls unmodified to delegate");
+        check("stock".equals(ctrl.getCurrentMode()), "CarPlay mode must NEVER toggle HiCar cluster");
+        StringBuffer cpJson = new StringBuffer();
+        int cpHttpCode = ctrl.handleHttpSetMode("toggle", System.currentTimeMillis(), cpJson);
+        check(cpHttpCode == 409, "HTTP toggle during CarPlay must return 409, got " + cpHttpCode + " " + cpJson);
+        clStatus.delete();
+
+        // 9. Offroad popup blocks toggle
+        File offroad = new File(tmpDir, "v23_offroad_shown");
+        writeText(offroad, "1\n");
+        check("offroad_shown".equals(ctrl.evaluateTriggerGate(System.currentTimeMillis(), true)),
+            "offroad popup must block HiCar OK double-tap");
+        offroad.delete();
+
+        // 10. HTTP loopback endpoints (/cluster/status & /cluster/mode)
+        AudioFocusServer srv = new AudioFocusServer(null, probe, 0);
+        srv.setClusterSwitchController(ctrl);
+        try {
+            srv.start();
+            int port = srv.getBoundPort();
+            String stResp = httpGetLocal(port, "/cluster/status");
+            check(stResp.indexOf("200 OK") >= 0 && stResp.indexOf("\"keySource\":\"BAP.NavigationService\"") >= 0,
+                "cluster/status must report BAP.NavigationService, got " + stResp);
+            String mResp = httpGetLocal(port, "/cluster/mode?set=hicar");
+            check(mResp.indexOf("200 OK") >= 0 && "hicar".equals(ctrl.getCurrentMode()),
+                "cluster/mode?set=hicar must switch immediately, got " + mResp);
+            String sResp = httpGetLocal(port, "/cluster/mode?set=stock");
+            check(sResp.indexOf("200 OK") >= 0 && "stock".equals(ctrl.getCurrentMode()),
+                "cluster/mode?set=stock must switch back immediately, got " + sResp);
+        } finally {
+            srv.stop();
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
         testTouchZoneAndBottomBar();
         testCrossUserEmergencyPanicFallback();
@@ -3818,6 +3947,7 @@ public final class HicarBridgeTest {
         testV20ReadOnlyDsiBluetoothWakeupUdp();
         testIssue3BigTileInteractiveAndPromote();
         testIssue3MicRouteController();
+        testDoubleOkClusterSwitchController();
         System.out.println("ALL HicarBridgeTest CHECKS PASSED (" + passed + " assertions)!");
     }
 }

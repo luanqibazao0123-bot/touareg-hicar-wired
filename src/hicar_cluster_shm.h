@@ -111,6 +111,9 @@ typedef struct cluster_h264_shm_ext {
 #define HICAR_CLUSTER_CONF_APP_PATH      "/mnt/app/eso/bin/apps/touareg_hicar/cluster_map.conf"
 #define HICAR_CLUSTER_CONF_PERSIST_PATH  "/mnt/persist_new/vw_hicar/cluster_map.conf"
 #define HICAR_CLUSTER_CONF_TMP_PATH      "/tmp/hicar_cluster_map.conf"
+#define HICAR_CLUSTER_MODE_TMP_PATH      "/tmp/hicar_cluster_mode"
+#define HICAR_CLUSTER_MODE_PERSIST_PATH  "/mnt/persist_new/vw_hicar/cluster_mode.state"
+#define HICAR_CLUSTER_MODE_POLL_MS       200u
 #define HICAR_CLUSTER_CASTD_PORT         50423
 #define HICAR_CLUSTER_CASTD_TIMEOUT_MS   200
 #define HICAR_CLUSTER_RECONNECT_GRACE_MS 6000u
@@ -119,6 +122,14 @@ typedef struct cluster_h264_shm_ext {
 #define HICAR_CLUSTER_ICCOA_STALE_SEC    6
 #define HICAR_CLUSTER_MAX_SPS_LEN        256u
 #define HICAR_CLUSTER_MAX_PPS_LEN        256u
+
+/* Persistent two-state user selection (stock map <-> HiCar cluster projection).
+ * UNSET means no explicit toggle has occurred yet; falls back to cluster_map.conf. */
+typedef enum hicar_cluster_mode {
+    HICAR_CLUSTER_MODE_UNSET = 0,
+    HICAR_CLUSTER_MODE_STOCK = 1,
+    HICAR_CLUSTER_MODE_HICAR = 2
+} hicar_cluster_mode_t;
 
 /* ============================================================================
  * 2. Configuration, Telemetry & Public API
@@ -134,6 +145,8 @@ typedef struct hicar_cluster_shm_config {
     const char *conf_app_path;      /* NULL -> "/mnt/app/eso/bin/apps/touareg_hicar/cluster_map.conf" */
     const char *conf_persist_path;  /* NULL -> "/mnt/persist_new/vw_hicar/cluster_map.conf" */
     const char *conf_tmp_path;      /* NULL -> "/tmp/hicar_cluster_map.conf" */
+    const char *mode_tmp_path;      /* NULL -> "/tmp/hicar_cluster_mode" */
+    const char *mode_persist_path;  /* NULL -> "/mnt/persist_new/vw_hicar/cluster_mode.state" */
     int         castd_port;         /* <=0 -> 50423 */
     bool        disable_castd_notify; /* true in host unit tests to skip TCP loopback notify */
     uint32_t    self_pid_override;  /* 0 -> getpid() / _getpid() */
@@ -141,6 +154,10 @@ typedef struct hicar_cluster_shm_config {
 
 typedef struct hicar_cluster_shm_stats {
     bool     enabled;
+    bool     effective_enabled;
+    bool     stream_live;
+    int      user_mode;
+    uint32_t mode_seq;
     bool     keep_video_in_bg;
     bool     active;
     bool     reconnecting;
@@ -188,8 +205,11 @@ void hicar_cluster_shm_seed_sps_pps(hicar_cluster_shm_t *ctx,
                                     const uint8_t *sps, size_t sps_len,
                                     const uint8_t *pps, size_t pps_len);
 
-/* Reload cluster_map.conf & check /tmp/hicar_no_cluster + disable_cluster_map */
+/* Reload cluster_map.conf, persistent cluster_mode.state & check hard kill-switches */
 void hicar_cluster_shm_reload_config(hicar_cluster_shm_t *ctx);
+void hicar_cluster_shm_set_stream_live(hicar_cluster_shm_t *ctx, bool live);
+int  hicar_cluster_shm_get_mode(const hicar_cluster_shm_t *ctx);
+bool hicar_cluster_shm_is_effective_enabled(const hicar_cluster_shm_t *ctx);
 
 /* Control-path activation / release / reconnect grace / periodic 1Hz tick */
 bool hicar_cluster_shm_activate(hicar_cluster_shm_t *ctx, uint64_t now_ms, bool yield_active);

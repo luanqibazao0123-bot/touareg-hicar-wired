@@ -2825,6 +2825,113 @@ static void test_suite5_v12_regressions(void) {
     printf("[PASS] Suite 5: v1.2.0 regressions (ver=13 UDP 7204 + 14B/18B '#' + UdpKA + ver=0 NO_ANSWER + ver=15 TCP + Cluster IDR)\n");
 }
 
+static void test_suite6_cluster_mode_persistence(void) {
+    printf("[RUN ] Suite 6: Two-state cluster mode instant switch & reboot persistence\n");
+
+    const char *p_conf_app = "build/host/test_s6_cluster_map.conf";
+    const char *p_mode_tmp = "build/host/test_s6_mode_tmp";
+    const char *p_mode_per = "build/host/test_s6_mode_persist";
+    const char *p_no_cl    = "build/host/test_s6_no_cluster";
+    const char *p_none     = "build/host/test_s6_none";
+    remove(p_conf_app);
+    remove(p_mode_tmp);
+    remove(p_mode_per);
+    remove(p_no_cl);
+
+    /* cluster_map.conf stays enabled=0 and MUST remain untouched throughout all toggles */
+    FILE *cf = fopen(p_conf_app, "wb");
+    CHECK(cf != NULL);
+    fprintf(cf, "enabled=0\nkeep_video_in_bg=1\n");
+    fclose(cf);
+
+    uint8_t *shm_mem = (uint8_t *)calloc(1, CLUSTER_SHM_V2_SIZE);
+    CHECK(shm_mem != NULL);
+
+    hicar_cluster_shm_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.state_path           = "build/host/test_s6_state";
+    cfg.cl_status_path       = p_none;
+    cfg.iccoa_active_path    = p_none;
+    cfg.no_cluster_path      = p_no_cl;
+    cfg.disable_file_path    = p_none;
+    cfg.conf_app_path        = p_conf_app;
+    cfg.conf_persist_path    = p_none;
+    cfg.conf_tmp_path        = p_none;
+    cfg.mode_tmp_path        = p_mode_tmp;
+    cfg.mode_persist_path    = p_mode_per;
+    cfg.disable_castd_notify = true;
+    cfg.self_pid_override    = 7777u;
+
+    /* 1. Fresh install (no mode files, conf enabled=0) -> stays inactive */
+    hicar_cluster_shm_t *cl = hicar_cluster_shm_create(&cfg);
+    CHECK(cl != NULL);
+    CHECK(hicar_cluster_shm_attach_mem(cl, shm_mem, CLUSTER_SHM_V2_SIZE, 7777u) == HICAR_OK);
+    hicar_cluster_shm_set_stream_live(cl, true);
+    hicar_cluster_shm_tick(cl, 1000u, false);
+    CHECK(!hicar_cluster_shm_is_active(cl));
+    CHECK(hicar_cluster_shm_get_mode(cl) == HICAR_CLUSTER_MODE_UNSET);
+
+    /* 2. Double-tap switches to hicar -> activates LIVE within 200ms & persists */
+    FILE *mf = fopen(p_mode_tmp, "wb"); CHECK(mf != NULL);
+    fprintf(mf, "mode=hicar\nseq=1\nupdated_ms=1200\nsrc=ok_double_tap\n");
+    fclose(mf);
+    hicar_cluster_shm_tick(cl, 1250u, false);
+    CHECK(hicar_cluster_shm_is_active(cl));
+    CHECK(hicar_cluster_shm_get_mode(cl) == HICAR_CLUSTER_MODE_HICAR);
+    CHECK(hicar_cluster_shm_is_effective_enabled(cl));
+    FILE *pf = fopen(p_mode_per, "rb"); CHECK(pf != NULL);
+    char pbuf[128]; size_t pn = fread(pbuf, 1, sizeof(pbuf) - 1, pf); fclose(pf);
+    pbuf[pn] = '\0';
+    CHECK(strstr(pbuf, "mode=hicar") != NULL);
+
+    /* 3. Double-tap switches to stock -> releases immediately & persists stock */
+    mf = fopen(p_mode_tmp, "wb"); CHECK(mf != NULL);
+    fprintf(mf, "mode=stock\nseq=2\nupdated_ms=1500\nsrc=ok_double_tap\n");
+    fclose(mf);
+    hicar_cluster_shm_tick(cl, 1500u, false);
+    CHECK(!hicar_cluster_shm_is_active(cl));
+    CHECK(hicar_cluster_shm_get_mode(cl) == HICAR_CLUSTER_MODE_STOCK);
+    pf = fopen(p_mode_per, "rb"); CHECK(pf != NULL);
+    pn = fread(pbuf, 1, sizeof(pbuf) - 1, pf); fclose(pf);
+    pbuf[pn] = '\0';
+    CHECK(strstr(pbuf, "mode=stock") != NULL);
+
+    /* 4. Double-tap switches back to hicar -> re-activates immediately (live bug fix verified) */
+    mf = fopen(p_mode_tmp, "wb"); CHECK(mf != NULL);
+    fprintf(mf, "mode=hicar\nseq=3\nupdated_ms=1800\nsrc=ok_double_tap\n");
+    fclose(mf);
+    hicar_cluster_shm_tick(cl, 1800u, false);
+    CHECK(hicar_cluster_shm_is_active(cl));
+    CHECK(hicar_cluster_shm_get_mode(cl) == HICAR_CLUSTER_MODE_HICAR);
+    hicar_cluster_shm_destroy(cl);
+
+    /* 5. Simulated reboot: /tmp file wiped, persist survives -> auto-restores hicar & mirrors to tmp */
+    remove(p_mode_tmp);
+    cl = hicar_cluster_shm_create(&cfg);
+    CHECK(cl != NULL);
+    CHECK(hicar_cluster_shm_get_mode(cl) == HICAR_CLUSTER_MODE_HICAR);
+    CHECK(hicar_cluster_shm_is_effective_enabled(cl));
+    FILE *tmf = fopen(p_mode_tmp, "rb"); CHECK(tmf != NULL);
+    pn = fread(pbuf, 1, sizeof(pbuf) - 1, tmf); fclose(tmf);
+    pbuf[pn] = '\0';
+    CHECK(strstr(pbuf, "mode=hicar") != NULL);
+
+    /* 6. Hard kill-switch /tmp/hicar_no_cluster overrides even explicit hicar mode */
+    FILE *nf = fopen(p_no_cl, "wb"); CHECK(nf != NULL);
+    fprintf(nf, "1\n"); fclose(nf);
+    hicar_cluster_shm_reload_config(cl);
+    CHECK(!hicar_cluster_shm_is_effective_enabled(cl));
+
+    hicar_cluster_shm_destroy(cl);
+    free(shm_mem);
+    remove(p_conf_app);
+    remove(p_mode_tmp);
+    remove(p_mode_per);
+    remove(p_no_cl);
+    remove("build/host/test_s6_state");
+    printf("[PASS] Suite 6: Two-state cluster mode instant switch & reboot persistence\n");
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
 #ifdef _WIN32
@@ -2838,6 +2945,7 @@ int main(void) {
     test_suite3_full_loopback_e2e();
     test_suite4_p0_regressions();
     test_suite5_v12_regressions();
+    test_suite6_cluster_mode_persistence();
 
     printf("ALL HICAR MEDIA & FULL E2E TESTS PASSED 100%% (%llu assertions)!\n",
            (unsigned long long)g_checks);

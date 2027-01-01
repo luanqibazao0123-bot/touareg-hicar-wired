@@ -1642,13 +1642,17 @@ static void on_hisight_state(void *user, bool streaming, bool uibc_ready) {
         }
         if (app->hisight) hicar_hisight_set_paused(app->hisight, false);
         if (app->cluster) {
+            hicar_cluster_shm_set_stream_live(app->cluster, true);
             hicar_cluster_shm_set_peer_info(app->cluster, 1u, "Huawei", "HiCar", HICAR_USB_VID_HUAWEI);
             (void)hicar_cluster_shm_activate(app->cluster, hicar_monotonic_ms(), false);
         }
         if (app->audio) hicar_audio_session_hfp_yield(app->audio);
     } else if (!streaming) {
         main_deactivate_bridge_flags();
-        if (app->cluster) hicar_cluster_shm_release(app->cluster);
+        if (app->cluster) {
+            hicar_cluster_shm_set_stream_live(app->cluster, false);
+            hicar_cluster_shm_release(app->cluster);
+        }
         if (app->nvdec) {
             hicar_nvdec_set_hidden(app->nvdec, 1);
             hicar_nvdec_release(app->nvdec);
@@ -3086,8 +3090,9 @@ int main(int argc, char **argv) {
             }
             hicar_nvdec_tick(app->nvdec);
 
-            /* Audio self-healing & Cluster SHM tick */
+            /* Audio self-healing & Cluster SHM tick (supports live stock <-> hicar mode switch) */
             hicar_audio_tick(app->audio, now_ms);
+            hicar_cluster_shm_set_stream_live(app->cluster, streaming && !deep_sleep);
             hicar_cluster_shm_tick(app->cluster, now_ms, yielding);
 
             /* Cluster IDR request poll (/tmp/hicar_idr_req -> arm force_sps_pps_next_idr) */

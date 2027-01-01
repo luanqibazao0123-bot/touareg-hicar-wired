@@ -126,6 +126,8 @@ struct hicar_cluster_shm {
     char     conf_app_path[256];
     char     conf_persist_path[256];
     char     conf_tmp_path[256];
+    char     mode_tmp_path[256];
+    char     mode_persist_path[256];
     int      castd_port;
     bool     disable_castd_notify;
 
@@ -141,6 +143,12 @@ struct hicar_cluster_shm {
     bool                    cfg_enabled;
     bool                    cfg_keep_video_in_bg;
     bool                    switch_disabled;
+    bool                    stream_live;
+    int                     user_mode;         /* hicar_cluster_mode_t */
+    uint32_t                mode_seq;
+    uint64_t                mode_updated_ms;
+    bool                    mode_initialized;
+    char                    last_mode_src[48];
     bool                    blocked_by_carplay;
     bool                    blocked_by_iccoa;
     volatile uint32_t       streaming_allowed; /* 1 when hot-path feed/flush may write SHM */
@@ -150,6 +158,7 @@ struct hicar_cluster_shm {
     uint64_t                reconnect_deadline_ms;
     uint64_t                last_hb_ms;
     uint64_t                last_cfg_poll_ms;
+    uint64_t                last_mode_poll_ms;
     uint64_t                last_cl_poll_ms;
     uint64_t                last_activate_attempt_ms;
     uint64_t                last_idr_poll_ms;
@@ -363,6 +372,181 @@ static bool cl_load_conf_file(const char *path, bool *io_enabled, bool *io_keep_
     return true;
 }
 
+static const char *cl_mode_to_str(int mode) {
+    switch (mode) {
+        case HICAR_CLUSTER_MODE_STOCK: return "stock";
+        case HICAR_CLUSTER_MODE_HICAR: return "hicar";
+        default:                       return "unset";
+    }
+}
+
+static int cl_parse_mode_str(const char *v) {
+    if (!v) return HICAR_CLUSTER_MODE_UNSET;
+    while (*v == ' ' || *v == '\t') v++;
+    if (strncmp(v, "stock", 5) == 0 || strncmp(v, "native", 6) == 0 ||
+        (v[0] == '0' && (v[1] == '\0' || isspace((unsigned char)v[1])))) {
+        return HICAR_CLUSTER_MODE_STOCK;
+    }
+    if (strncmp(v, "hicar", 5) == 0 ||
+        (v[0] == '1' && (v[1] == '\0' || isspace((unsigned char)v[1])))) {
+        return HICAR_CLUSTER_MODE_HICAR;
+    }
+    return HICAR_CLUSTER_MODE_UNSET;
+}
+
+static bool cl_read_mode_file(const char *path, int *out_mode, uint32_t *out_seq,
+                              uint64_t *out_updated_ms, char *out_src, size_t src_cap) {
+    if (!path || path[0] == '\0' || !out_mode) return false;
+    char buf[512];
+    if (cl_read_small_file(path, buf, sizeof(buf)) <= 0) {
+        return false;
+    }
+    int mode = HICAR_CLUSTER_MODE_UNSET;
+    uint32_t seq = 0u;
+    uint64_t upd = 0u;
+    if (out_src && src_cap > 0u) out_src[0] = '\0';
+
+    const char *p = buf;
+    while (*p != '\0') {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        while (len > 0u && (p[len - 1u] == '\r' || p[len - 1u] == ' ' || p[len - 1u] == '\t')) {
+            len--;
+        }
+        size_t s = 0u;
+        while (s < len && (p[s] == ' ' || p[s] == '\t')) s++;
+        if (s < len && p[s] != '#' && p[s] != ';') {
+            char line[160];
+            size_t clen = HICAR_MIN(len - s, sizeof(line) - 1u);
+            memcpy(line, p + s, clen);
+            line[clen] = '\0';
+            char *eq = strchr(line, '=');
+            if (eq) {
+                *eq = '\0';
+                char *k = line;
+                char *kend = eq;
+                while (kend > k && (kend[-1] == ' ' || kend[-1] == '\t')) *--kend = '\0';
+                char *val = eq + 1;
+                if (strcmp(k, "mode") == 0) {
+                    int m = cl_parse_mode_str(val);
+                    if (m != HICAR_CLUSTER_MODE_UNSET) mode = m;
+                } else if (strcmp(k, "seq") == 0) {
+                    seq = (uint32_t)strtoul(val, NULL, 10);
+                } else if (strcmp(k, "updated_ms") == 0) {
+                    upd = (uint64_t)strtoull(val, NULL, 10);
+                } else if (strcmp(k, "src") == 0 && out_src && src_cap > 0u) {
+                    cl_sanitize_val(val, out_src, src_cap);
+                }
+            } else if (mode == HICAR_CLUSTER_MODE_UNSET) {
+                int m = cl_parse_mode_str(line);
+                if (m != HICAR_CLUSTER_MODE_UNSET) mode = m;
+            }
+        }
+        if (!eol) break;
+        p = eol + 1;
+    }
+
+    if (mode == HICAR_CLUSTER_MODE_UNSET) return false;
+    *out_mode = mode;
+    if (out_seq) *out_seq = seq;
+    if (out_updated_ms) *out_updated_ms = upd;
+    return true;
+}
+
+static int cl_write_mode_file(const char *path, int mode, uint32_t seq,
+                              uint64_t updated_ms, const char *src) {
+    if (!path || path[0] == '\0') return -1;
+    if (mode != HICAR_CLUSTER_MODE_STOCK && mode != HICAR_CLUSTER_MODE_HICAR) return -1;
+    char clean_src[48];
+    cl_sanitize_val((src && src[0]) ? src : "daemon", clean_src, sizeof(clean_src));
+    char buf[256];
+    int n = snprintf(buf, sizeof(buf),
+                     "mode=%s\n"
+                     "seq=%u\n"
+                     "updated_ms=%llu\n"
+                     "src=%s\n",
+                     cl_mode_to_str(mode),
+                     (unsigned)seq,
+                     (unsigned long long)updated_ms,
+                     clean_src);
+    if (n <= 0 || (size_t)n >= sizeof(buf)) return -1;
+    return cl_write_flat_file(path, buf, (size_t)n);
+}
+
+static void cl_sync_cluster_mode(hicar_cluster_shm_t *ctx) {
+    if (!ctx) return;
+
+    int tmp_mode = HICAR_CLUSTER_MODE_UNSET;
+    uint32_t tmp_seq = 0u;
+    uint64_t tmp_upd = 0u;
+    char tmp_src[48];
+    tmp_src[0] = '\0';
+    bool has_tmp = cl_read_mode_file(ctx->mode_tmp_path, &tmp_mode, &tmp_seq, &tmp_upd,
+                                     tmp_src, sizeof(tmp_src));
+
+    if (!ctx->mode_initialized) {
+        ctx->mode_initialized = true;
+        int p_mode = HICAR_CLUSTER_MODE_UNSET;
+        uint32_t p_seq = 0u;
+        uint64_t p_upd = 0u;
+        char p_src[48];
+        p_src[0] = '\0';
+        bool has_persist = cl_read_mode_file(ctx->mode_persist_path, &p_mode, &p_seq, &p_upd,
+                                             p_src, sizeof(p_src));
+        if (has_tmp) {
+            ctx->user_mode       = tmp_mode;
+            ctx->mode_seq        = tmp_seq;
+            ctx->mode_updated_ms = tmp_upd;
+            snprintf(ctx->last_mode_src, sizeof(ctx->last_mode_src), "%s",
+                     tmp_src[0] ? tmp_src : "tmp");
+            if (!has_persist || p_mode != tmp_mode || p_seq != tmp_seq || p_upd != tmp_upd) {
+                (void)cl_write_mode_file(ctx->mode_persist_path, tmp_mode, tmp_seq, tmp_upd,
+                                         ctx->last_mode_src);
+            }
+            HICAR_LOGI(CL_TAG, "Cluster mode loaded from tmp: mode=%s seq=%u src=%s",
+                       cl_mode_to_str(ctx->user_mode), (unsigned)ctx->mode_seq, ctx->last_mode_src);
+        } else if (has_persist) {
+            ctx->user_mode       = p_mode;
+            ctx->mode_seq        = p_seq;
+            ctx->mode_updated_ms = p_upd;
+            snprintf(ctx->last_mode_src, sizeof(ctx->last_mode_src), "%s",
+                     p_src[0] ? p_src : "persist");
+            /* Mirror restored persistent mode to /tmp (0666) so uid 1021 Java bridge reads it cleanly */
+            (void)cl_write_mode_file(ctx->mode_tmp_path, p_mode, p_seq, p_upd,
+                                     ctx->last_mode_src);
+            HICAR_LOGI(CL_TAG, "Cluster mode restored from persist: mode=%s seq=%u src=%s",
+                       cl_mode_to_str(ctx->user_mode), (unsigned)ctx->mode_seq, ctx->last_mode_src);
+        }
+        return;
+    }
+
+    if (has_tmp) {
+        bool changed = (tmp_mode != ctx->user_mode) ||
+                       (tmp_seq != ctx->mode_seq) ||
+                       (tmp_upd != ctx->mode_updated_ms);
+        if (changed) {
+            int prev_mode        = ctx->user_mode;
+            ctx->user_mode       = tmp_mode;
+            ctx->mode_seq        = tmp_seq;
+            ctx->mode_updated_ms = tmp_upd;
+            snprintf(ctx->last_mode_src, sizeof(ctx->last_mode_src), "%s",
+                     tmp_src[0] ? tmp_src : "tmp");
+            (void)cl_write_mode_file(ctx->mode_persist_path, tmp_mode, tmp_seq, tmp_upd,
+                                     ctx->last_mode_src);
+            HICAR_LOGI(CL_TAG, "Cluster mode switched: %s -> %s (seq=%u src=%s, persisted)",
+                       cl_mode_to_str(prev_mode), cl_mode_to_str(ctx->user_mode),
+                       (unsigned)ctx->mode_seq, ctx->last_mode_src);
+        }
+    }
+}
+
+static bool cl_effective_enabled(const hicar_cluster_shm_t *ctx) {
+    if (!ctx || ctx->switch_disabled) return false;
+    if (ctx->user_mode == HICAR_CLUSTER_MODE_STOCK) return false;
+    if (ctx->user_mode == HICAR_CLUSTER_MODE_HICAR) return true;
+    return ctx->cfg_enabled;
+}
+
 void hicar_cluster_shm_reload_config(hicar_cluster_shm_t *ctx) {
     if (!ctx) return;
     bool enabled = true;
@@ -379,6 +563,21 @@ void hicar_cluster_shm_reload_config(hicar_cluster_shm_t *ctx) {
     ctx->cfg_keep_video_in_bg = keep_bg;
     ctx->switch_disabled      = sw_off;
     ctx->config_reloads++;
+
+    cl_sync_cluster_mode(ctx);
+}
+
+void hicar_cluster_shm_set_stream_live(hicar_cluster_shm_t *ctx, bool live) {
+    if (!ctx) return;
+    ctx->stream_live = live;
+}
+
+int hicar_cluster_shm_get_mode(const hicar_cluster_shm_t *ctx) {
+    return ctx ? ctx->user_mode : HICAR_CLUSTER_MODE_UNSET;
+}
+
+bool hicar_cluster_shm_is_effective_enabled(const hicar_cluster_shm_t *ctx) {
+    return cl_effective_enabled(ctx);
 }
 
 static void cl_write_source_state(hicar_cluster_shm_t *ctx, bool is_active, bool is_reconnecting) {
@@ -1110,6 +1309,12 @@ hicar_cluster_shm_t *hicar_cluster_shm_create(const hicar_cluster_shm_config_t *
     snprintf(ctx->conf_tmp_path, sizeof(ctx->conf_tmp_path), "%s",
              (cfg && cfg->conf_tmp_path && cfg->conf_tmp_path[0])
                  ? cfg->conf_tmp_path : HICAR_CLUSTER_CONF_TMP_PATH);
+    snprintf(ctx->mode_tmp_path, sizeof(ctx->mode_tmp_path), "%s",
+             (cfg && cfg->mode_tmp_path && cfg->mode_tmp_path[0])
+                 ? cfg->mode_tmp_path : HICAR_CLUSTER_MODE_TMP_PATH);
+    snprintf(ctx->mode_persist_path, sizeof(ctx->mode_persist_path), "%s",
+             (cfg && cfg->mode_persist_path && cfg->mode_persist_path[0])
+                 ? cfg->mode_persist_path : HICAR_CLUSTER_MODE_PERSIST_PATH);
 
     ctx->castd_port           = (cfg && cfg->castd_port > 0) ? cfg->castd_port : HICAR_CLUSTER_CASTD_PORT;
     ctx->disable_castd_notify = (cfg != NULL) && cfg->disable_castd_notify;
@@ -1238,9 +1443,14 @@ bool hicar_cluster_shm_activate(hicar_cluster_shm_t *ctx, uint64_t now_ms, bool 
         (now_ms - ctx->last_cfg_poll_ms) >= 1000u) {
         hicar_cluster_shm_reload_config(ctx);
         ctx->last_cfg_poll_ms = (now_ms != 0u) ? now_ms : 1u;
+        ctx->last_mode_poll_ms = ctx->last_cfg_poll_ms;
+    } else if (ctx->last_mode_poll_ms == 0u || now_ms < ctx->last_mode_poll_ms ||
+               (now_ms - ctx->last_mode_poll_ms) >= (uint64_t)HICAR_CLUSTER_MODE_POLL_MS) {
+        cl_sync_cluster_mode(ctx);
+        ctx->last_mode_poll_ms = (now_ms != 0u) ? now_ms : 1u;
     }
 
-    if (!ctx->cfg_enabled || ctx->switch_disabled) {
+    if (!cl_effective_enabled(ctx)) {
         if (ctx->active || ctx->reconnecting) {
             hicar_cluster_shm_release(ctx);
         }
@@ -1453,18 +1663,32 @@ void hicar_cluster_shm_tick(hicar_cluster_shm_t *ctx, uint64_t now_ms, bool yiel
         (now_ms - ctx->last_cfg_poll_ms) >= 1000u) {
         hicar_cluster_shm_reload_config(ctx);
         ctx->last_cfg_poll_ms = (now_ms != 0u) ? now_ms : 1u;
+        ctx->last_mode_poll_ms = ctx->last_cfg_poll_ms;
+    } else if (ctx->last_mode_poll_ms == 0u || now_ms < ctx->last_mode_poll_ms ||
+               (now_ms - ctx->last_mode_poll_ms) >= (uint64_t)HICAR_CLUSTER_MODE_POLL_MS) {
+        cl_sync_cluster_mode(ctx);
+        ctx->last_mode_poll_ms = (now_ms != 0u) ? now_ms : 1u;
     }
 
-    if (!ctx->cfg_enabled || ctx->switch_disabled) {
+    if (!cl_effective_enabled(ctx)) {
         if (ctx->active || ctx->reconnecting) {
-            HICAR_LOGI(CL_TAG, "Cluster bypass disabled by config/switch (enabled=%d switch=%d) -> releasing",
+            HICAR_LOGI(CL_TAG, "Cluster bypass disabled (mode=%s enabled=%d switch=%d) -> releasing",
+                       cl_mode_to_str(ctx->user_mode),
                        ctx->cfg_enabled ? 1 : 0, ctx->switch_disabled ? 1 : 0);
             hicar_cluster_shm_release(ctx);
         }
         return;
     }
 
+    /* Instant live re-activation when user switches stock -> hicar during active streaming */
     if (!ctx->active && !ctx->reconnecting) {
+        if (ctx->stream_live && !yield_active) {
+            if (hicar_cluster_shm_activate(ctx, now_ms, false)) {
+                hicar_cluster_shm_mark_idr_requested(ctx);
+                HICAR_LOGI(CL_TAG, "Cluster bypass re-activated live (mode=%s seq=%u) -> armed SPS/PPS+IDR",
+                           cl_mode_to_str(ctx->user_mode), (unsigned)ctx->mode_seq);
+            }
+        }
         return;
     }
 
@@ -1532,8 +1756,8 @@ bool hicar_cluster_shm_is_reconnecting(const hicar_cluster_shm_t *ctx) {
 }
 
 bool hicar_cluster_shm_keep_video_in_bg_active(const hicar_cluster_shm_t *ctx) {
-    return ctx != NULL && ctx->active && ctx->cfg_enabled &&
-           !ctx->switch_disabled && ctx->cfg_keep_video_in_bg;
+    return ctx != NULL && ctx->active && cl_effective_enabled(ctx) &&
+           ctx->cfg_keep_video_in_bg;
 }
 
 void hicar_cluster_shm_get_stats(const hicar_cluster_shm_t *ctx, hicar_cluster_shm_stats_t *out) {
@@ -1541,6 +1765,10 @@ void hicar_cluster_shm_get_stats(const hicar_cluster_shm_t *ctx, hicar_cluster_s
     memset(out, 0, sizeof(*out));
     if (!ctx) return;
     out->enabled            = ctx->cfg_enabled;
+    out->effective_enabled  = cl_effective_enabled(ctx);
+    out->stream_live        = ctx->stream_live;
+    out->user_mode          = ctx->user_mode;
+    out->mode_seq           = ctx->mode_seq;
     out->keep_video_in_bg   = ctx->cfg_keep_video_in_bg;
     out->active             = ctx->active;
     out->reconnecting       = ctx->reconnecting;
