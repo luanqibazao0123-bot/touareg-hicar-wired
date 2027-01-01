@@ -1,3 +1,13 @@
+## ⬇️ 测试版下载：双击 OK 切换仪表投屏（未实车验证）
+
+双击方向盘 OK 键，在原车地图与华为 HiCar 投屏仪表之间切换；仅华为 HiCar 模式响应，苹果 CarPlay 不执行。
+
+### 👉 [点这里直接下载刷机包](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/raw/test/hicar-double-ok-switch/touareg_hicar_test_double_ok_v2.0.12_r1_usb.zip)
+
+更新公告：[2027-01-01 双击 OK 切换仪表投屏测试版](docs/announcements/2027-01-01-hicar-double-ok-switch-test.md)
+
+---
+
 <div align="center">
 
 # 途锐原生华为 HiCar
@@ -14,15 +24,6 @@
 
 </div>
 
-## ⬇️ 测试版下载：双击 OK 切换仪表投屏（未实车验证）
-
-双击方向盘 OK 键，在原车地图与华为 HiCar 投屏仪表之间切换；仅华为 HiCar 模式响应，苹果 CarPlay 不执行。
-
-### 👉 [点这里直接下载刷机包](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/raw/test/hicar-double-ok-switch/touareg_hicar_test_double_ok_v2.0.12_r1_usb.zip)
-
-更新公告：[2027-01-01 双击 OK 切换仪表投屏测试版](docs/announcements/2027-01-01-hicar-double-ok-switch-test.md)
-
----
 
 > [!IMPORTANT]
 > **无线 HiCar 请买奥睿科（ORICO）BTA-508 蓝牙棒。**
