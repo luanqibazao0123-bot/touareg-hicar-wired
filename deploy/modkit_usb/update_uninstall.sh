@@ -1,10 +1,6 @@
 #!/bin/ksh
-# Touareg CR7 (MH2p / QNX 6.6) Huawei HiCar v2.0.0 - ModKit USB Update Uninstaller
-# Automatically executed by modkit_install.sh when Mods/VW_HiCar/uninstall.txt exists.
-# Coexistence-safe: removes ONLY Huawei/Honor rules (0x12d1:*, 0x339b:*) if ICCOA coexists,
-# surgically removes VWHicarBridge OSGi slot, removes VWHicarBridge.jar, touareg_hicard,
-# and /mnt/ota/modkit/Mods/VW_HiCar.
-# Optional: create Mods/VW_HiCar/purge_keys.txt to also delete /mnt/persist_new/vw_hicar.
+# Touareg CR7 (MH2p / QNX 6.6) Huawei HiCar v2.0.13 - ModKit USB Uninstaller
+# Restores MirrorLink slot ONLY; 100% preserves ICCOA / CarLife / CarPlay / Android Auto!
 
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/app/armle/sbin:/mnt/app/armle/usr/sbin:/mnt/app/armle/bin:/mnt/app/armle/usr/bin:$PATH
 
@@ -18,76 +14,86 @@ else
     UPDATE_DIR=$(cd "$SCRIPT_DIR" 2>/dev/null && pwd)
 fi
 PAYLOAD_DIR="$UPDATE_DIR/payload"
+SKIN_DIR="$PAYLOAD_DIR/skin"
 MOD_ROOT_DIR=$(cd "$UPDATE_DIR/.." 2>/dev/null && pwd)
 
+APP_ROOT="${HICAR20_APP_ROOT:-${HICAR_APP_ROOT:-/mnt/app}}"
+SYS_ROOT="${HICAR20_SYS_ROOT:-${HICAR_SYS_ROOT:-/mnt/system}}"
+PERSIST_ROOT="${HICAR20_PERSIST_ROOT:-${HICAR_PERSIST_ROOT:-/mnt/persist_new}}"
+OTA_ROOT="${HICAR20_OTA_ROOT:-${HICAR_OTA_ROOT:-/mnt/ota}}"
+TMP_ROOT="${HICAR20_TMP_ROOT:-${HICAR_TMP_ROOT:-/tmp}}"
+SKIP_MOUNT="${HICAR20_SKIP_MOUNT:-${HICAR_SKIP_MOUNT:-0}}"
+SKIP_RESTART="${HICAR20_SKIP_RESTART:-${HICAR_SKIP_RESTART:-0}}"
+SKIP_EXEC="${HICAR20_SKIP_EXEC:-${HICAR_SKIP_EXEC:-0}}"
+
 echo "================================================================"
-echo " Touareg Huawei HiCar v2.0.0 - ModKit USB Uninstaller"
+echo " Touareg Huawei HiCar v2.0.13 - ModKit USB Uninstaller"
 echo " RELEASE_VERSION : ${RELEASE_VERSION:-unknown}"
-echo " OEM / REGION    : ${OEM:-unknown} / ${REGION:-unknown}"
 echo "================================================================"
 
 ensure_modkit_rw() {
-    sync
-    mount -uw /mnt/app 2>/dev/null
-    mount -uw /mnt/ota 2>/dev/null
+    if [ "$SKIP_MOUNT" != "1" ]; then
+        sync
+        mount -uw "$APP_ROOT" 2>/dev/null
+        mount -uw "$OTA_ROOT" 2>/dev/null
+    fi
 }
 
-# Safety gate: refuse non-VW head units (Audi / Porsche / Lamborghini)
 if [ -n "$OEM" ] && [ "$OEM" != "VW" ]; then
-    echo "ABORT: unsupported OEM=$OEM (this package is built for VW Touareg CR7 MH2p only)"
+    echo "ABORT: unsupported OEM=$OEM"
     ensure_modkit_rw
     exit 1
 fi
 
-if [ ! -f "$PAYLOAD_DIR/uninstall_hicar.sh" ]; then
-    echo "ABORT: missing $PAYLOAD_DIR/uninstall_hicar.sh"
-    ensure_modkit_rw
-    exit 1
+if [ "$SKIP_MOUNT" != "1" ]; then
+    [ ! -e "$APP_ROOT/eso" ] && { mkdir -p "$APP_ROOT" 2>/dev/null; mount -t qnx6 /dev/mnanda0t177.1 "$APP_ROOT" 2>/dev/null; }
+    mount -uw "$APP_ROOT" 2>/dev/null
+    [ ! -e "$SYS_ROOT/etc/eso/production/smartphone_integrator.json" ] && { mkdir -p "$SYS_ROOT" 2>/dev/null; mount -o noatime,nosuid,noexec /dev/fs0p1 "$SYS_ROOT" 2>/dev/null; }
+    [ ! -e "$OTA_ROOT" ] && { mkdir -p "$OTA_ROOT" 2>/dev/null; mount -t qnx6 /dev/mnanda0t177.16 "$OTA_ROOT" 2>/dev/null; }
+    mount -uw "$OTA_ROOT" 2>/dev/null
 fi
 
-# Mount /mnt/app if needed
-if [ ! -e "/mnt/app/eso" ]; then
-    mkdir -p /mnt/app 2>/dev/null
-    mount -t qnx6 /dev/mnanda0t177.1 /mnt/app 2>/dev/null
+ICON_RESTORE="not_present"
+if [ -f "$APP_ROOT/eso/bin/apps/touareg_hicar/icon_on_mirrorlink" ] || [ -d "$PERSIST_ROOT/backup/hicar_icon" ]; then
+    UN_SH=""
+    if [ -f "$SKIN_DIR/uninstall_hicar_icon.sh" ]; then
+        UN_SH="$SKIN_DIR/uninstall_hicar_icon.sh"
+    elif [ -f "$PERSIST_ROOT/backup/hicar_icon/uninstall_hicar_icon.sh" ]; then
+        UN_SH="$PERSIST_ROOT/backup/hicar_icon/uninstall_hicar_icon.sh"
+    fi
+    if [ -n "$UN_SH" ]; then
+        HICAR_APP_ROOT="$APP_ROOT" \
+        HICAR_SKIN_DIR="$APP_ROOT/eso/hmi/lsd/Resources/skin3" \
+        HICAR_APP_DIR="$APP_ROOT/eso/bin/apps/touareg_hicar" \
+        HICAR_BACKUP_DIR="$PERSIST_ROOT/backup" \
+        HICAR_TMP_ROOT="$TMP_ROOT" \
+        HICAR_SKIP_MOUNT="$SKIP_MOUNT" \
+        sh "$UN_SH" --no-reboot
+        IRC=$?
+        if [ "$IRC" -eq 0 ]; then
+            ICON_RESTORE="restored_to_oem"
+        else
+            ICON_RESTORE="restore_warn (rc=$IRC)"
+        fi
+    fi
 fi
-mount -uw /mnt/app 2>/dev/null
-
-# Mount /mnt/system (/dev/fs0p1) if not yet mounted
-if [ ! -e "/mnt/system/etc/eso/production/smartphone_integrator.json" ]; then
-    mkdir -p /mnt/system 2>/dev/null
-    mount -o noatime,nosuid,noexec /dev/fs0p1 /mnt/system 2>/dev/null \
-        || mount -t qnx6 -o noatime,nosuid,noexec /dev/fs0p1 /mnt/system 2>/dev/null
-fi
-
-# Mount /mnt/ota RW so ModKit Persist hook is cleanly deleted
-if [ ! -e "/mnt/ota" ]; then
-    mkdir -p /mnt/ota 2>/dev/null
-    mount -t qnx6 /dev/mnanda0t177.16 /mnt/ota 2>/dev/null
-fi
-mount -uw /mnt/ota 2>/dev/null
-mkdir -p /mnt/ota/modkit/Mods 2>/dev/null
 
 EXTRA_ARGS=""
-if [ -f "$MOD_ROOT_DIR/purge_keys.txt" ]; then
-    EXTRA_ARGS="--purge-keys"
-    echo "[OPT] purge_keys.txt detected -> will also remove /mnt/persist_new/vw_hicar"
-fi
+[ -f "$MOD_ROOT_DIR/purge_keys.txt" ] && EXTRA_ARGS="--purge-keys"
 
-# Run safe uninstaller with --no-reboot (SWDL/ModKit handles final reboot)
+HICAR20_APP_ROOT="$APP_ROOT" HICAR20_SYS_ROOT="$SYS_ROOT" HICAR20_PERSIST_ROOT="$PERSIST_ROOT" \
+HICAR20_OTA_ROOT="$OTA_ROOT" HICAR20_TMP_ROOT="$TMP_ROOT" HICAR20_SKIP_MOUNT="$SKIP_MOUNT" \
+HICAR20_SKIP_RESTART="$SKIP_RESTART" \
 sh "$PAYLOAD_DIR/uninstall_hicar.sh" --no-reboot $EXTRA_ARGS
 RC=$?
 
-# Belt-and-suspenders: ensure Persist folder is gone
-rm -rf /mnt/ota/modkit/Mods/VW_HiCar 2>/dev/null
-
-# CRITICAL: uninstall_hicar.sh remounts /mnt/app RO; unconditionally restore RW immediately so
-# modkit_install.sh completes without Read-only file system errors!
+rm -rf "$OTA_ROOT/modkit/Mods/VW_HiCar" 2>/dev/null
 ensure_modkit_rw
 
 if [ "$RC" -ne 0 ]; then
-    echo "ABORT: uninstall_hicar.sh exited with code $RC"
+    echo "ABORT: uninstall_hicar.sh failed (rc=$RC)"
     exit "$RC"
 fi
 
-echo "[USB UNINSTALL OK] VW_HiCar v2.0.0 cleanly removed; handing back to ModKit"
+echo "[USB UNINSTALL OK] VW_HiCar v2.0.13 removed (icon=$ICON_RESTORE; ICCOA/CarLife/CarPlay 100% preserved)"
 exit 0

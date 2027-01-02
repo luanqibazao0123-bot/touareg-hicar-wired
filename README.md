@@ -5,7 +5,8 @@
 <p>一根 U 盘，免拆免费<br><b>有线 + 无线 HiCar · 满屏投屏 · 小艺语音</b><br>适用于 2019–2023 款中规途锐（15 寸中控 + 12 寸全液晶仪表，MH2p 车机）</p>
 
 <p>
-  <a href="https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/latest"><b>下载最新正式版 v2.0.12</b></a> ·
+  <a href="https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.13/touareg_hicar_usb_v2.0.13.zip"><b>⬇️ 直接下载正式版 v2.0.13 刷机包</b></a> ·
+  <a href="https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/latest">Release 详情与校验值</a> ·
   <a href="#能不能装">能不能装</a> ·
   <a href="#安装">怎么装</a> ·
   <a href="#更新日志">更新日志</a> ·
@@ -13,6 +14,14 @@
 </p>
 
 </div>
+
+## ⬇️ 立即下载（正式版 v2.0.13）
+
+| 下载项 | 说明 |
+|---|---|
+| **[`touareg_hicar_usb_v2.0.13.zip`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.13/touareg_hicar_usb_v2.0.13.zip)**（1.28 MB） | **点一下直接下载完整单 U 盘直刷包**（`v2.0.12` + 风格 1 原厂风高清 `HUAWEI HiCar` 图标 `v1.1`） |
+| [`touareg_hicar_uninstall_usb_v2.0.13.zip`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.13/touareg_hicar_uninstall_usb_v2.0.13.zip)（465 KB） | 一键无损卸载 U 盘包（还原 MirrorLink 槽位，保留 ICCOA / CarLife / CarPlay） |
+| [`SHA256SUMS_v2.0.13.txt`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.13/SHA256SUMS_v2.0.13.txt) | 校验值文件（全部版本见 [Releases 页面](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/latest)） |
 
 > [!IMPORTANT]
 > **无线 HiCar 请买奥睿科（ORICO）BTA-508 蓝牙棒。**
@@ -24,6 +33,13 @@
 ---
 
 ## 更新日志
+
+### v2.0.13（正式版，2027-01-02）
+- **基于 `v2.0.12` 正式版，仅合入高清图标修复（不改变 `v2.0.12` 任何核心功能）**：
+  - 集成「风格 1」原厂风纯白镂空 **`HUAWEI HiCar`** 高清图标（`skin_pack v1.1`），像素级对齐途锐 P2878 `Apple CarPlay` / `ICCOA` 几何与透明度（激活态 `alpha=255`、待机态 `alpha=115`）；
+  - 完整覆盖全部 **11 个 MirrorLink 专属槽位**（`1492, 2269, 2273, 2397, 2401, 2402, 2652, 2674, 2675, 2933, 2934`），**零改动** ICCOA CarLink、Baidu CarLife、Apple CarPlay 与 Android Auto；
+  - 修复窄版图标 `MCF[2397/2401/2402]`（`206×92`）右边缘裁切与横版 `MCF[2269/2273]`（`240×64`）边距过紧，全量 11 槽位 `edge_a=0`、左右对称留白；
+  - 修复 QNX `/mnt/persist_new`（`noexec`）分区下换标器执行隐患并加固备份/标记写入校验。
 
 ### v2.0.12（正式版，2026-12-31）
 - **合入全部分支优化（#1 / #2 / #3 / #4）**：

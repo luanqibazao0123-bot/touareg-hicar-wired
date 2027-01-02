@@ -2,6 +2,22 @@
 
 本项目所有显著变更均记录于此。版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [2.0.13] - 2027-01-02
+
+基于正式版 **`v2.0.12`**，**仅合入「风格 1」高清纯白 `HUAWEI HiCar` 图标修复（`skin_pack v1.1`）及配套安装/卸载脚本加固**；完整保留 `v2.0.12` 全部核心功能（不包含 `test/hicar-double-ok-switch` 分支未实车验证的双击 OK 切换实验改动）。
+
+### Added
+- **风格 1 原厂风纯白镂空 `HUAWEI HiCar` 高清图标（`skin_pack_hd_v11` / `v1.1`）**：
+  - 像素级对齐途锐 P2878 原厂 `Apple CarPlay` / `ICCOA` 几何与透明度（激活态 `alpha=255`、待机态 `alpha=115`）。
+  - 完整覆盖全部 **11 个 MirrorLink 专属槽位**（`1492, 2269, 2273, 2397, 2401, 2402, 2652, 2674, 2675, 2933, 2934`）；**零改动** ICCOA CarLink、Baidu CarLife、Apple CarPlay 与 Android Auto。
+  - 新增 `tools/build_v2013_release.py` 构建与全链路校验脚本及 `docs/RELEASE_NOTES_v2.0.13.md`。
+- **`README.md` 顶部下载区升级**：下载板块置顶，点击即可直接下载 `touareg_hicar_usb_v2.0.13.zip` 刷机包。
+
+### Fixed
+- **窄版与横版图标边距零裁切**：修正 `MCF[2397/2401/2402]`（`206×92`）右边缘像素裁切与 `MCF[2269/2273]`（`240×64`）留白过紧问题；全量 11 槽位通过 `edge_a=0`、对称留白硬断言（`240×64` `L12/R12`、`206×92` `L11/R11`）。
+- **QNX `/mnt/persist_new`（`noexec`）换标器执行隐患**：`install_hicar_icon.sh` / `uninstall_hicar_icon.sh` 自动在可执行分区（`/tmp` → `/mnt/app/eso/bin/apps` → 备份目录）临时运行 `hicar_skin_patcher` 并于退出后清理；补齐 `oem_ml_blocks.bin` 首次备份与 `icon_on_mirrorlink` 写入校验。
+- **`deploy/modkit_usb/update_install.sh` / `update_uninstall.sh`**：集成图标安装/还原步骤，统一透传 `HICAR20_*`（兼容 `HICAR_*`），通过 4 场景全链路沙盒 E2E 验证。
+
 ## [2.0.12] - 2026-12-31
 
 整合全部分支优化（`test/issue1-v2.0.12`、`test/issue2-v2.0.12`、`test/issue3`、`test/issue4-v2.0.12`）与 **HiCar 投仪表（SHM V2）文档及实拍图**。
