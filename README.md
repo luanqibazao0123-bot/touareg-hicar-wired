@@ -5,7 +5,7 @@
 <p>一根 U 盘，免拆免费<br><b>有线 + 无线 HiCar · 满屏投屏 · 小艺语音</b><br>适用于 2019–2023 款中规途锐（15 寸中控 + 12 寸全液晶仪表，MH2p 车机）</p>
 
 <p>
-  <a href="https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.13/touareg_hicar_usb_v2.0.13.zip"><b>⬇️ 直接下载正式版 v2.0.13 刷机包</b></a> ·
+  <a href="https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_usb_v2.0.14.zip"><b>⬇️ 直接下载正式版 v2.0.14 刷机包</b></a> ·
   <a href="https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/latest">Release 详情与校验值</a> ·
   <a href="#能不能装">能不能装</a> ·
   <a href="#安装">怎么装</a> ·
@@ -15,13 +15,19 @@
 
 </div>
 
-## ⬇️ 立即下载（正式版 v2.0.13）
+## ⬇️ 立即下载（正式版 v2.0.14）
 
 | 下载项 | 说明 |
 |---|---|
-| **[`touareg_hicar_usb_v2.0.13.zip`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.13/touareg_hicar_usb_v2.0.13.zip)**（1.28 MB） | **点一下直接下载完整单 U 盘直刷包**（`v2.0.12` + 风格 1 原厂风高清 `HUAWEI HiCar` 图标 `v1.1`） |
-| [`touareg_hicar_uninstall_usb_v2.0.13.zip`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.13/touareg_hicar_uninstall_usb_v2.0.13.zip)（465 KB） | 一键无损卸载 U 盘包（还原 MirrorLink 槽位，保留 ICCOA / CarLife / CarPlay） |
-| [`SHA256SUMS_v2.0.13.txt`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.13/SHA256SUMS_v2.0.13.txt) | 校验值文件（全部版本见 [Releases 页面](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/latest)） |
+| **[`touareg_hicar_usb_v2.0.14.zip`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_usb_v2.0.14.zip)**（1.29 MB） | **点一下直接下载完整单 U 盘直刷包**（`v2.0.12` 内核 + 风格 1 高清 `HUAWEI HiCar` 图标 `v1.1` + 增强导日志与控车探测） |
+| [`touareg_hicar_uninstall_usb_v2.0.14.zip`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_uninstall_usb_v2.0.14.zip)（465 KB） | 一键无损卸载 U 盘包（还原 MirrorLink 槽位，保留 ICCOA / CarLife / CarPlay） |
+| [`touareg_hicar_hd_icon_v1.1.tar`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_hd_icon_v1.1.tar)（330 KB） | 独立风格 1 高清图标 SSH 增量包（刷机包已内置，仅单独换标时使用） |
+| [`SHA256SUMS_v2.0.14.txt`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/SHA256SUMS_v2.0.14.txt) | 校验值文件（全部版本见 [Releases 页面](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/latest)） |
+
+> [!WARNING]
+> **需要车友协助实测与导日志（作者没有华为手机）**：
+>
+> 作者本人没有华为 / 荣耀手机，**本版未经作者实车测试，尤其是小艺语音/控车（`type=500/508`）和蓝牙通话 HFP 请大家自行实测**。刷机包**已内置自动导日志功能**（不用 SSH）：测完别熄火，另备一个不含 `Data/`、`Meta/` 的 FAT32 U 盘，根目录建空文件夹 **`hicar_logs`** 插前排数据 USB 口等 15 秒拔下，打包 zip 传到 Issue，作者就能根据日志继续修复完善！
 
 > [!IMPORTANT]
 > **无线 HiCar 请买奥睿科（ORICO）BTA-508 蓝牙棒。**
@@ -33,6 +39,13 @@
 ---
 
 ## 更新日志
+
+### v2.0.14（正式版，2027-01-02）
+- **未经作者实车测试（作者无华为手机），欢迎车友协助测试并上传 `hicar_logs` 日志包**；核心音视频/蓝牙/触摸/投屏逻辑沿用 `v2.0.13`，小艺控车两个主动开关默认关闭不影响正常使用。
+- **自动抓取小艺控车 `type=500/508` 完整报文**：默认只读记录脱敏 JSON（每会话 32 条 / 每条最多 960 B），方便后续根据实车日志补齐小艺控车；另提供默认关闭的 `/tmp/hicar_veh_ctrl_probe_reply` 与 `/tmp/hicar_enable_veh_ctrl` 试验开关（白名单对接 `127.0.0.1:6001`，硬拦截车窗/天窗/门锁/尾门）。
+- **增强 `hicar_logs` 导日志与 `status_hicar.sh`**：自动检测 `RTL8761B (0BDA:8771)` 蓝牙棒并提示无线条件；补收 `icon_on_mirrorlink` 状态、`images.mcf` 大小摘要、`video.conf`、`cluster_map.conf`（严守零私钥/零 `trust.json`）。
+- **换标脚本极端 `noexec` 加固与卸载清理**：`/tmp` 无法执行时临时挂载 `/mnt/app` 探测运行并回挂只读；非 P2878 皮肤清晰提示安全跳过；卸载还原后清理 `/mnt/persist_new/backup/hicar_icon/`（保留 `*.orig`）。
+- **版本横幅统一为 `v2.0.14`**，同步补齐高清图标预览展示。
 
 ### v2.0.13（正式版，2027-01-02）
 - **基于 `v2.0.12` 正式版，仅合入高清图标修复（不改变 `v2.0.12` 任何核心功能）**：
@@ -170,7 +183,8 @@ touareg-hicar-wired/
 ├── tools/             # 构建与打包脚本（build_qnx.py / package_*.py）
 ├── deploy/            # 车机端安装 / 卸载 / 状态 / 回滚脚本
 ├── java_bridge/       # VWHicarBridge OSGi 桥接（Java 1.4 / IBM J9）
-├── skin_pack/         # 增量换标皮肤包（MirrorLink → HiCar 图标）
+├── skin_pack_hd_v11/  # 最新风格 1 原厂风纯白镂空高清 HiCar 图标 v1.1（已内置于 v2.0.14 刷机包）
+├── skin_pack/         # 历史换标工具源码与 v1.0 归档（qnx patcher / res 补丁）
 └── tests/             # 主机端 E2E / 加密 / 无线协议测试
 ```
 
@@ -194,12 +208,12 @@ python tools/build_host_tests.py
 
 ## 安装
 
-> 首选 **U 盘免拆直刷**：免拆机、免 SSH，插盘即刷。刷机包下载自 [Release v2.0.13](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/tag/v2.0.13)。
+> 首选 **U 盘免拆直刷**：免拆机、免 SSH，插盘即刷。刷机包下载自 [Release v2.0.14](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/tag/v2.0.14)。
 
 ### 方式一：U 盘免拆直刷（推荐）
 
 1. **准备 U 盘**：全新、空白、容量 ≤ 32 GB 的 **FAT32** U 盘（不要 exFAT / NTFS，不要往旧安装盘上覆盖解压）。
-2. **解压到根目录**：下载 [touareg_hicar_usb_v2.0.13.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.13/touareg_hicar_usb_v2.0.13.zip)，把全部内容解压到 U 盘**第一层根目录**，确保第一层直接能看到 `Data/`、`Meta/`、`Mods/`、`Logs/`（不要多套一层文件夹；macOS 请清理自动生成的 `._*` 和 `.DS_Store`）。
+2. **解压到根目录**：下载 [touareg_hicar_usb_v2.0.14.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_usb_v2.0.14.zip)，把全部内容解压到 U 盘**第一层根目录**，确保第一层直接能看到 `Data/`、`Meta/`、`Mods/`、`Logs/`（不要多套一层文件夹；macOS 请清理自动生成的 `._*` 和 `.DS_Store`）。
 3. **上车插盘自动安装**：
    - 安全弹出 U 盘 → 启动车辆（确保全过程不断电）→ 插入**前排扶手箱或中控下方的数据 USB 口**（后排仅充电口不可用，勿接拓展坞）。
    - 约 10 秒后车机自动进入更新界面并重启安装（全程约 2–3 分钟，期间切勿拔盘或熄火）。
@@ -209,7 +223,7 @@ python tools/build_host_tests.py
    - 用高速数据线连接车机前排原厂数据 USB 口；首次连接按手机弹窗确认 6 位 PIN 授权，后续插线自动免码无感重连。
    - 支持 `1664×736@60fps` 宽屏卡片布局、多指触控缩放、方向盘切歌/接挂电话、短按语音键唤醒小艺、5 连击顶部状态栏应急撤防。
 
-**一键无损卸载**：下载 [touareg_hicar_uninstall_usb_v2.0.13.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.13/touareg_hicar_uninstall_usb_v2.0.13.zip) 解压到 FAT32 盘根目录插车刷一次即可（若与 ICCOA CarLink 共存，会自动保留其配置不被误删）；或在刷机盘 `Mods/VW_HiCar/` 内新建空文件 `uninstall.txt` 再插车刷一次。
+**一键无损卸载**：下载 [touareg_hicar_uninstall_usb_v2.0.14.zip](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_uninstall_usb_v2.0.14.zip) 解压到 FAT32 盘根目录插车刷一次即可（若与 ICCOA CarLink 共存，会自动保留其配置不被误删）；或在刷机盘 `Mods/VW_HiCar/` 内新建空文件 `uninstall.txt` 再插车刷一次。
 
 ### 遇到问题？先导出日志发给我，我来帮你看
 
@@ -246,7 +260,13 @@ sh deploy/rollback_hicar_v20.sh
 
 ## 皮肤换标包（skin_pack_hd_v11）
 
-**`v2.0.13` 刷机包已内置「风格 1」原厂风纯白镂空 `HUAWEI HiCar` 高清图标（`v1.1`）**，无需再单独刷图标包。如需仅通过 SSH 单独更新或还原图标，可下载 [touareg_hicar_hd_icon_v1.1.tar](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.13/touareg_hicar_hd_icon_v1.1.tar)：
+**`v2.0.14` 刷机包已内置「风格 1」原厂风纯白镂空 `HUAWEI HiCar` 高清图标（`v1.1`）**，无需再单独刷图标包。如需仅通过 SSH 单独更新或还原图标，可下载 [touareg_hicar_hd_icon_v1.1.tar](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_hd_icon_v1.1.tar)：
+
+<div align="center">
+  <img src="skin_pack_hd_v11/preview_hicar_icons_v11.png" alt="风格 1 原厂风纯白镂空 HUAWEI HiCar 高清图标 v1.1 全部 11 槽位预览" width="85%">
+  <br>
+  <sub>风格 1 高清纯白镂空 HUAWEI HiCar 图标 v1.1（全部 11 个 MirrorLink 槽位零裁切，对齐原厂 CarPlay / ICCOA / Android Auto）</sub>
+</div>
 
 将 App-Connect 第 3 槽位闲置的 **MirrorLink** 原位替换为原厂风 **HUAWEI HiCar** 图标（全部 11 个专属槽位，零裁切），与 CarPlay / ICCOA CarLink / Baidu CarLife / Android Auto 零冲突。零依赖纯 C11 增量换标器 `hicar_skin_patcher` 只替换 11 个 MirrorLink 专属 Logo 块，其余 3,430 个块逐字节原样保留，全程离线校验后原子切换。
 

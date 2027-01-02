@@ -1,5 +1,7 @@
 # Touareg CR7 (P2878) HUAWEI HiCar Incremental Skin Pack v1.0
 
+> **版本提示**：本目录保留历史 `v1.0` 归档与底层工具源码。**最新「风格 1」原厂风纯白镂空高清 `HUAWEI HiCar` 图标（`v1.1`，全部 11 槽位零裁切）位于 [`../skin_pack_hd_v11/`](../skin_pack_hd_v11/)，并已直接内置于正式版 `v2.0.14` U 盘刷机包中，无需单独刷图标。**
+
 增量在机换标补丁包：将大众途锐 CR7（MH2p_CN_VWG36_P2878 / QNX 6.6）App-Connect 原本闲置隐藏的第 3 槽位 **MirrorLink** 原位替换为原厂风 **HUAWEI HiCar**（经典华为 HiCar 蓝青渐变 + 白色无线波纹与 `HiCar` 标志），与 **Apple CarPlay**（槽位 1）及 **ICCOA CarLink**（原 CarLife 槽位 2）**三图标同框零冲突共存**。
 
 ## 为什么采用增量原位替换（约 390 KB 而非 37 MB 整包覆盖）
