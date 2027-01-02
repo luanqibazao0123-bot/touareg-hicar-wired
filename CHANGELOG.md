@@ -1,5 +1,19 @@
 # Changelog
 
+## [v2.0.11-hd-icon] - 2027-01-02
+
+### 新增 (Added)
+- **风格 1 原厂风纯白镂空 `HUAWEI HiCar` 高清图标（`skin_pack v1.1`）**：
+  - 像素级对齐途锐原厂 P2878 `Apple CarPlay` / `ICCOA` 几何与透明度（激活态 `alpha=255` / 待机态 `alpha=115`）。
+  - 完整覆盖全部 **11 个 MirrorLink 专属槽位**（`1492, 2269, 2273, 2397, 2401, 2402, 2652, 2674, 2675, 2933, 2934`），**零改动** ICCOA CarLink、Baidu CarLife、Apple CarPlay 与 Android Auto。
+  - 新增单 U 盘完整安装/升级包 `touareg_hicar_usb_v2.0.11_hd_icon.zip`、无损卸载包 `touareg_hicar_uninstall_usb_v2.0.11_hd_icon.zip` 及独立增量图标包 `touareg_hicar_hd_icon_v1.1.tar`。
+  - 新增发布构建与全链路复审脚本 `tools/build_v2011_hd_icon_release.py` 与发布说明 `docs/RELEASE_NOTES_v2.0.11_hd_icon.md`。
+
+### 修复 (Fixed)
+- **P0 致命版本校验修复**：修复上游 `v2.0.11` `install_hicar.sh` 硬编码 `EXPECT_BIN_VER="2.0.10"` 导致与二进制 `2.0.11` 不匹配而中止刷机的问题（新包已修正为 `2.0.11`，未改动历史 `v2.0.11.zip`）。
+- **窄版与横版图标边距零裁切修复**：修正 `MCF[2397/2401/2402]`（`206x92`）右边缘像素裁切与 `MCF[2269/2273]`（`240x64`）边距过紧问题；全量 11 槽位通过 `edge_a=0` 与对称留白断言（`240x64` `L12/R12`、`206x92` `L11/R11`）。
+- **QNX `noexec` 执行与脚本加固**：`install_hicar_icon.sh` / `uninstall_hicar_icon.sh` 自动在可执行分区暂存运行 `hicar_skin_patcher` 并在退出后清理；补齐 `oem_ml_blocks.bin` 首次备份与 `icon_on_mirrorlink` 写入校验；`Update/install.sh` 与 `Update/uninstall.sh` 统一透传 `HICAR20_*` 并通过 4 场景全链路沙盒验证。
+
 本项目所有显著变更均记录于此。版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
 ## [2.0.11] - 2026-12-24
