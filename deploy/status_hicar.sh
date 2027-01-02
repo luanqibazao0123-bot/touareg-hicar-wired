@@ -1,5 +1,5 @@
 #!/bin/sh
-# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) Huawei HiCar Read-Only Diagnostics v2.0.13
+# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) Huawei HiCar Read-Only Diagnostics v2.0.14
 # 100% backward-compatible with v1.2 status output + v2.0 Wireless Dual-Mode block:
 #   - 0BDA:8771 Dual-Mode BT Hub & /tmp/touareg_bt_hub.port
 #   - :50441 ICCOA shared proxy & :6036/qr wireless pairing page
@@ -40,7 +40,7 @@ get_size() {
 }
 
 echo "================================================================"
-echo " Touareg CR7 Huawei HiCar v2.0.13 Dual-Mode Health & Status"
+echo " Touareg CR7 Huawei HiCar v2.0.14 Dual-Mode Health & Status"
 echo "================================================================"
 
 echo "--- 0. ModKit Root Persist Autostart ---"
@@ -221,7 +221,25 @@ fi
 [ -f "$TMP_ROOT/hicar_no_hfp_yield" ] && echo "  [SWITCH] $TMP_ROOT/hicar_no_hfp_yield PRESENT (all auto BT HFP yield disabled)"
 [ -f "$TMP_ROOT/hicar_no_session_hfp_yield" ] && echo "  [SWITCH] $TMP_ROOT/hicar_no_session_hfp_yield PRESENT"
 [ -f "$APP_DIR/icon_on_mirrorlink" ] && echo "  [ICON]   icon_on_mirrorlink PRESENT (MirrorLink slot shows HUAWEI HiCar icon)"
+[ ! -f "$APP_DIR/icon_on_mirrorlink" ] && echo "  [ICON]   icon_on_mirrorlink ABSENT (MirrorLink slot hidden unless icon pack installed)"
+MCF_PATH="$APP_ROOT/eso/hmi/lsd/Resources/skin3/images.mcf"
+if [ -f "$MCF_PATH" ]; then
+    echo "  [SKIN]   images.mcf size=$(get_size "$MCF_PATH") B (P2878 standard patch target: 3,441 blocks)"
+fi
 [ -f "$TMP_ROOT/hicar_show_mirrorlink" ] && echo "  [SWITCH] $TMP_ROOT/hicar_show_mirrorlink PRESENT (MirrorLink hide bypassed)"
+[ -f "$TMP_ROOT/hicar_veh_ctrl_probe_reply" ] && echo "  [SWITCH] $TMP_ROOT/hicar_veh_ctrl_probe_reply PRESENT (type=500 probe reply enabled)"
+[ -f "$TMP_ROOT/hicar_enable_veh_ctrl" ] && echo "  [SWITCH] $TMP_ROOT/hicar_enable_veh_ctrl PRESENT (type=508 -> :6001 climate allowlist enabled)"
+echo "  [INFO]   P2878 OEM audio.json blacklist=[325]; check /tmp/hicar_debug.log for HFP/VehCtrl(500/508)"
+if command -v usb >/dev/null 2>&1; then
+    RTL_USB=$(usb -v 2>/dev/null | awk 'BEGIN{IGNORECASE=1} /0bda/ && /8771/ {c++} END{print c+0}')
+    if [ "$RTL_USB" -gt 0 ] 2>/dev/null; then
+        echo "  [BT-USB] RTL8761B (0BDA:8771) DETECTED ($RTL_USB hit) -> wireless HiCar hardware ready"
+    else
+        echo "  [BT-USB] RTL8761B (0BDA:8771) NOT DETECTED -> wired OK; wireless requires ORICO BTA-508 / RTL8761B dongle"
+    fi
+fi
+[ -f "$PERSIST_DIR/video.conf" ] && echo "  [CFG]    video.conf: $(awk 'NR<=4 {printf "%s ", $0} END{print ""}' "$PERSIST_DIR/video.conf" 2>/dev/null)"
+[ -f "$PERSIST_DIR/cluster_map.conf" ] && echo "  [CFG]    cluster_map.conf: $(awk 'NR<=4 {printf "%s ", $0} END{print ""}' "$PERSIST_DIR/cluster_map.conf" 2>/dev/null)"
 [ -f "$TMP_ROOT/hicar_pf_fail.conf" ] && echo "  [WARN]   $TMP_ROOT/hicar_pf_fail.conf PRESENT (last pfctl candidate saved for diagnostics)"
 
 echo ""

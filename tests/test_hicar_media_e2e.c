@@ -2825,6 +2825,49 @@ static void test_suite5_v12_regressions(void) {
     printf("[PASS] Suite 5: v1.2.0 regressions (ver=13 UDP 7204 + 14B/18B '#' + UdpKA + ver=0 NO_ANSWER + ver=15 TCP + Cluster IDR)\n");
 }
 
+static void test_suite6_veh_ctrl_allowlist_and_safety(void) {
+    char path[128];
+
+    /* Allowed climate / seat / steering wheel heat commands */
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"driverTemp\":22.5}", 19, path, sizeof(path)) > 0);
+    CHECK(strcmp(path, "/ac?k=temp_l&v=22.5") == 0);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"data\":{\"temp_r\":\"24\"}}", 25, path, sizeof(path)) > 0);
+    CHECK(strcmp(path, "/ac?k=temp_r&v=24.0") == 0);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"fanSpeed\":5}", 14, path, sizeof(path)) > 0);
+    CHECK(strcmp(path, "/ac?k=fan&v=5") == 0);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"acPower\":true}", 16, path, sizeof(path)) > 0);
+    CHECK(strcmp(path, "/ac?k=ac&v=1") == 0);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"frontDefrost\":\"off\"}", 22, path, sizeof(path)) > 0);
+    CHECK(strcmp(path, "/ac?k=defrost_front&v=0") == 0);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"recirc\":1}", 12, path, sizeof(path)) > 0);
+    CHECK(strcmp(path, "/ac?k=recirc&v=1") == 0);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"driverSeatHeat\":2}", 20, path, sizeof(path)) > 0);
+    CHECK(strcmp(path, "/ac?k=seat_heat_l&v=2") == 0);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"passengerSeatVent\":3}", 23, path, sizeof(path)) > 0);
+    CHECK(strcmp(path, "/ac?k=seat_vent_r&v=3") == 0);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"steeringWheelHeat\":1}", 23, path, sizeof(path)) > 0);
+    CHECK(strcmp(path, "/ac?k=wheel_heat&v=1") == 0);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"key\":\"seat_heat_l\",\"value\":1}", 31, path, sizeof(path)) > 0);
+    CHECK(strcmp(path, "/ac?k=seat_heat_l&v=1") == 0);
+
+    /* Hard safety blocks: window / sunroof / door / lock / trunk / boot MUST return -2 */
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"window\":50}", 13, path, sizeof(path)) == -2);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"data\":{\"Sunroof\":\"open\"}}", 28, path, sizeof(path)) == -2);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"doorLock\":false}", 18, path, sizeof(path)) == -2);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"key\":\"trunk_open\",\"value\":1}", 30, path, sizeof(path)) == -2);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"action\":\"unlock\"}", 19, path, sizeof(path)) == -2);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"boot\":1}", 10, path, sizeof(path)) == -2);
+
+    /* Out-of-range & malformed payloads rejected (-1) */
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"driverTemp\":40.0}", 19, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"fanSpeed\":9}", 14, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"driverSeatHeat\":5}", 20, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("not-json", 8, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"unknown\":1}", 13, path, sizeof(path)) == -1);
+
+    printf("[PASS] Suite 6: VehCtrl 508 strict allowlist + hard safety blocks (window/sunroof/door/lock/trunk/boot)\n");
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
 #ifdef _WIN32
@@ -2838,6 +2881,7 @@ int main(void) {
     test_suite3_full_loopback_e2e();
     test_suite4_p0_regressions();
     test_suite5_v12_regressions();
+    test_suite6_veh_ctrl_allowlist_and_safety();
 
     printf("ALL HICAR MEDIA & FULL E2E TESTS PASSED 100%% (%llu assertions)!\n",
            (unsigned long long)g_checks);

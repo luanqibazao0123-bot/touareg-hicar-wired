@@ -1,5 +1,5 @@
 #!/bin/ksh
-# Touareg CR7 (MH2p / QNX 6.6) Huawei HiCar v2.0.13 - ModKit USB Uninstaller
+# Touareg CR7 (MH2p / QNX 6.6) Huawei HiCar v2.0.14 - ModKit USB Uninstaller
 # Restores MirrorLink slot ONLY; 100% preserves ICCOA / CarLife / CarPlay / Android Auto!
 
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/app/armle/sbin:/mnt/app/armle/usr/sbin:/mnt/app/armle/bin:/mnt/app/armle/usr/bin:$PATH
@@ -27,7 +27,7 @@ SKIP_RESTART="${HICAR20_SKIP_RESTART:-${HICAR_SKIP_RESTART:-0}}"
 SKIP_EXEC="${HICAR20_SKIP_EXEC:-${HICAR_SKIP_EXEC:-0}}"
 
 echo "================================================================"
-echo " Touareg Huawei HiCar v2.0.13 - ModKit USB Uninstaller"
+echo " Touareg Huawei HiCar v2.0.14 - ModKit USB Uninstaller"
 echo " RELEASE_VERSION : ${RELEASE_VERSION:-unknown}"
 echo "================================================================"
 
@@ -95,5 +95,5 @@ if [ "$RC" -ne 0 ]; then
     exit "$RC"
 fi
 
-echo "[USB UNINSTALL OK] VW_HiCar v2.0.13 removed (icon=$ICON_RESTORE; ICCOA/CarLife/CarPlay 100% preserved)"
+echo "[USB UNINSTALL OK] VW_HiCar v2.0.14 removed (icon=$ICON_RESTORE; ICCOA/CarLife/CarPlay 100% preserved)"
 exit 0

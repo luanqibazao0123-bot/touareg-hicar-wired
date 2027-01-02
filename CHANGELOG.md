@@ -2,6 +2,27 @@
 
 本项目所有显著变更均记录于此。版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [2.0.14] - 2027-01-02
+
+> 全面完善候选版（基于正式版 `v2.0.13`）：新增小艺控车 `type=500/508` 探测与 `:6001` 白名单桥接（默认安全关闭）、诊断日志与蓝牙棒检测增强、换标脚本极端 `noexec` 加固与卸载清理、脚本横幅版本统一。
+
+### Added
+- **小艺控车 `type=500/508` 协议探测与 `:6001` 白名单桥接（默认关闭、安全可控）**：
+  - `src/hicar_dmsdp.c` 对 `module=1 type=500/508` 独立限额输出完整脱敏 JSON 日志（每会话 32 条 / 每条最多 960 B），方便实车抓取真实华为手机 schema。
+  - 可选开关 `/tmp/hicar_veh_ctrl_probe_reply`：收到 `type=500` 时查询 `127.0.0.1:6001/caps` 并返回最小能力探测 JSON（绝不声明车窗/门锁/尾门可写）。
+  - 可选开关 `/tmp/hicar_enable_veh_ctrl`：通过 `hicar_dmsdp_veh_ctrl_build_ac_path()` 严格白名单转发空调/风速/除雾/内外循环/座椅加热通风/方向盘加热至 `127.0.0.1:6001/ac?k=&v=`，**硬拦截一切 `window/sunroof/moonroof/door/lock/unlock/trunk/boot/tailgate` 指令**（新增 Suite 6 单元测试验证）。
+- **诊断与蓝牙棒排查增强（`deploy/status_hicar.sh`、`deploy/modkit_persist_install.sh`）**：
+  - 实时检测 `RTL8761B (0BDA:8771)` 蓝牙棒并提示无线前置条件；
+  - `hicar_logs` 导出包新增 `icon_on_mirrorlink` 状态、`images.mcf` 大小摘要、`video.conf`、`cluster_map.conf` 及控车开关状态（严守零私钥/零 `trust.json`/零大文件）；
+  - 备注 P2878 拆包核实的原厂 `efs-system/etc/eso/production/audio.json` 黑名单 `[325]`，便于后续蓝牙通话 HFP 实车排查。
+
+### Fixed
+- **换标脚本极端 `noexec` 加固与卸载清理（`tools/build_v2014_release.py`）**：
+  - 若 `/tmp` 无法执行 `hicar_skin_patcher`，候选探测 `$APP_ROOT/eso/bin/apps` 前临时 `mount -uw "$APP_ROOT"` 并在 `cleanup_all` trap 恢复 RO；
+  - `verify-mcf` 失败时清晰提示非 P2878 3,441 块皮肤或脏 CRC（安全跳过换标，核心正常）；
+  - `uninstall_hicar_icon.sh` 还原成功后清理 `/mnt/persist_new/backup/hicar_icon/` 工具残留目录（保留 `*.orig`）。
+- **版本横幅与测试断言统一**：`src/hicar_common.h`、`deploy/install_hicar.sh`、`deploy/uninstall_hicar.sh`、`deploy/rollback_hicar_v20.sh`、`deploy/status_hicar.sh`、`deploy/modkit_usb/update_*.sh`、`tests/test_hicar_wireless_e2e.c`、`tools/build_host_tests.py` 全部统一为 `2.0.14`。
+
 ## [2.0.13] - 2027-01-02
 
 基于正式版 **`v2.0.12`**，**仅合入「风格 1」高清纯白 `HUAWEI HiCar` 图标修复（`skin_pack v1.1`）及配套安装/卸载脚本加固**；完整保留 `v2.0.12` 全部核心功能（不包含 `test/hicar-double-ok-switch` 分支未实车验证的双击 OK 切换实验改动）。

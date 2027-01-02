@@ -184,9 +184,14 @@ const char *hicar_err_str(int err);
 #define HICAR_DEFAULT_FPS           60u
 
 /* Daemon release version */
-#define HICAR_DAEMON_VERSION        "2.0.13"
+#define HICAR_DAEMON_VERSION        "2.0.14"
 #define HICAR_VERSION               HICAR_DAEMON_VERSION
 #define HICAR_VERSION_STR           HICAR_DAEMON_VERSION
+
+/* Optional local climate/vehicle-control backend (VWVoiceClimate.jar on loopback :6001) */
+#define HICAR_CLIMATE_HTTP_PORT           6001u
+#define HICAR_FLAG_VEH_CTRL_PROBE_REPLY   "/tmp/hicar_veh_ctrl_probe_reply"
+#define HICAR_FLAG_ENABLE_VEH_CTRL        "/tmp/hicar_enable_veh_ctrl"
 
 /* Default fixed wireless pairing PIN (no random screen popup; paired phones auto-pass via STS) */
 #define HICAR_DEFAULT_WIRELESS_PIN  "123456"

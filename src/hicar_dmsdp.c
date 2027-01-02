@@ -2366,6 +2366,308 @@ static void dmsdp_parse_phone_hicar_ver(hicar_dmsdp_t *ctx, const cJSON *root) {
     }
 }
 
+/* ============================================================================
+ * VehicleControl (module=1 type=500/508) Diagnostic Probe & :6001 Climate Bridge
+ * ============================================================================ */
+
+static bool dmsdp_str_contains_ci(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0u;
+        while (i < nlen && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+static bool dmsdp_is_forbidden_veh_ctrl_token(const char *s) {
+    if (!s || !*s) return false;
+    static const char *const kBlocked[] = {
+        "window", "sunroof", "moonroof", "door", "lock", "unlock", "trunk", "boot", "tailgate"
+    };
+    for (size_t i = 0u; i < sizeof(kBlocked) / sizeof(kBlocked[0]); i++) {
+        if (dmsdp_str_contains_ci(s, kBlocked[i])) return true;
+    }
+    return false;
+}
+
+static bool dmsdp_json_has_forbidden_ctrl(const cJSON *node, int depth) {
+    if (!node || depth > 6) return false;
+    if (node->string && dmsdp_is_forbidden_veh_ctrl_token(node->string)) return true;
+    if (cJSON_IsString(node) && node->valuestring &&
+        dmsdp_is_forbidden_veh_ctrl_token(node->valuestring)) {
+        return true;
+    }
+    for (const cJSON *ch = node->child; ch; ch = ch->next) {
+        if (dmsdp_json_has_forbidden_ctrl(ch, depth + 1)) return true;
+    }
+    return false;
+}
+
+static int dmsdp_fmt_ac_bool(const cJSON *val, const char *key, char *out, size_t cap) {
+    int b = -1;
+    if (cJSON_IsBool(val)) b = cJSON_IsTrue(val) ? 1 : 0;
+    else if (cJSON_IsNumber(val)) b = (val->valueint != 0) ? 1 : 0;
+    else if (cJSON_IsString(val) && val->valuestring) {
+        if (strcmp(val->valuestring, "1") == 0 || dmsdp_str_contains_ci(val->valuestring, "on") ||
+            dmsdp_str_contains_ci(val->valuestring, "true")) b = 1;
+        else if (strcmp(val->valuestring, "0") == 0 || dmsdp_str_contains_ci(val->valuestring, "off") ||
+                 dmsdp_str_contains_ci(val->valuestring, "false")) b = 0;
+    }
+    if (b < 0) return -1;
+    int n = snprintf(out, cap, "/ac?k=%s&v=%d", key, b);
+    return (n > 0 && (size_t)n < cap) ? n : -1;
+}
+
+static int dmsdp_fmt_ac_int(const cJSON *val, const char *key, int lo, int hi,
+                            char *out, size_t cap) {
+    int v = 0;
+    if (cJSON_IsNumber(val)) {
+        v = val->valueint;
+    } else if (cJSON_IsString(val) && val->valuestring && *val->valuestring) {
+        char *endp = NULL;
+        long lv = strtol(val->valuestring, &endp, 10);
+        if (!endp || *endp != '\0') return -1;
+        v = (int)lv;
+    } else {
+        return -1;
+    }
+    if (v < lo || v > hi) return -1;
+    int n = snprintf(out, cap, "/ac?k=%s&v=%d", key, v);
+    return (n > 0 && (size_t)n < cap) ? n : -1;
+}
+
+static int dmsdp_fmt_ac_temp(const cJSON *val, const char *key, char *out, size_t cap) {
+    double t = 0.0;
+    if (cJSON_IsNumber(val)) {
+        t = val->valuedouble;
+    } else if (cJSON_IsString(val) && val->valuestring && *val->valuestring) {
+        char *endp = NULL;
+        t = strtod(val->valuestring, &endp);
+        if (!endp || *endp != '\0') return -1;
+    } else {
+        return -1;
+    }
+    if (t < 16.0 || t > 29.5) return -1;
+    int half = (int)(t * 2.0 + 0.5);
+    int whole = half / 2;
+    int frac = (half % 2) ? 5 : 0;
+    int n = snprintf(out, cap, "/ac?k=%s&v=%d.%d", key, whole, frac);
+    return (n > 0 && (size_t)n < cap) ? n : -1;
+}
+
+int hicar_dmsdp_veh_ctrl_build_ac_path(const char *json, size_t len,
+                                       char *out_path, size_t out_cap) {
+    if (!json || len == 0u || !out_path || out_cap < 24u) return -1;
+    out_path[0] = '\0';
+    cJSON *root = cJSON_ParseWithLength(json, len);
+    if (!root || !cJSON_IsObject(root)) {
+        if (root) cJSON_Delete(root);
+        return -1;
+    }
+    if (dmsdp_json_has_forbidden_ctrl(root, 0)) {
+        cJSON_Delete(root);
+        return -2;
+    }
+
+    const cJSON *data_obj = cJSON_GetObjectItemCaseSensitive(root, "data");
+    const cJSON *src = (cJSON_IsObject(data_obj)) ? data_obj : root;
+    int rc = -1;
+
+    /* Strict allowlist matching VWVoiceClimate (:6001) /ac?k=&v= keys */
+    const cJSON *it = NULL;
+    if ((it = cJSON_GetObjectItemCaseSensitive(src, "temp_l")) != NULL ||
+        (it = cJSON_GetObjectItemCaseSensitive(src, "driverTemp")) != NULL ||
+        (it = cJSON_GetObjectItemCaseSensitive(src, "temp")) != NULL ||
+        (it = cJSON_GetObjectItemCaseSensitive(src, "temperature")) != NULL) {
+        rc = dmsdp_fmt_ac_temp(it, "temp_l", out_path, out_cap);
+    } else if ((it = cJSON_GetObjectItemCaseSensitive(src, "temp_r")) != NULL ||
+               (it = cJSON_GetObjectItemCaseSensitive(src, "passengerTemp")) != NULL) {
+        rc = dmsdp_fmt_ac_temp(it, "temp_r", out_path, out_cap);
+    } else if ((it = cJSON_GetObjectItemCaseSensitive(src, "fan")) != NULL ||
+               (it = cJSON_GetObjectItemCaseSensitive(src, "fanSpeed")) != NULL) {
+        rc = dmsdp_fmt_ac_int(it, "fan", 0, 7, out_path, out_cap);
+    } else if ((it = cJSON_GetObjectItemCaseSensitive(src, "ac")) != NULL ||
+               (it = cJSON_GetObjectItemCaseSensitive(src, "acPower")) != NULL) {
+        rc = dmsdp_fmt_ac_bool(it, "ac", out_path, out_cap);
+    } else if ((it = cJSON_GetObjectItemCaseSensitive(src, "defrost_front")) != NULL ||
+               (it = cJSON_GetObjectItemCaseSensitive(src, "frontDefrost")) != NULL) {
+        rc = dmsdp_fmt_ac_bool(it, "defrost_front", out_path, out_cap);
+    } else if ((it = cJSON_GetObjectItemCaseSensitive(src, "defrost_rear")) != NULL ||
+               (it = cJSON_GetObjectItemCaseSensitive(src, "rearDefrost")) != NULL) {
+        rc = dmsdp_fmt_ac_bool(it, "defrost_rear", out_path, out_cap);
+    } else if ((it = cJSON_GetObjectItemCaseSensitive(src, "recirc")) != NULL ||
+               (it = cJSON_GetObjectItemCaseSensitive(src, "recirculation")) != NULL) {
+        rc = dmsdp_fmt_ac_bool(it, "recirc", out_path, out_cap);
+    } else if ((it = cJSON_GetObjectItemCaseSensitive(src, "seat_heat_l")) != NULL ||
+               (it = cJSON_GetObjectItemCaseSensitive(src, "driverSeatHeat")) != NULL) {
+        rc = dmsdp_fmt_ac_int(it, "seat_heat_l", 0, 3, out_path, out_cap);
+    } else if ((it = cJSON_GetObjectItemCaseSensitive(src, "seat_heat_r")) != NULL ||
+               (it = cJSON_GetObjectItemCaseSensitive(src, "passengerSeatHeat")) != NULL) {
+        rc = dmsdp_fmt_ac_int(it, "seat_heat_r", 0, 3, out_path, out_cap);
+    } else if ((it = cJSON_GetObjectItemCaseSensitive(src, "seat_vent_l")) != NULL ||
+               (it = cJSON_GetObjectItemCaseSensitive(src, "driverSeatVent")) != NULL) {
+        rc = dmsdp_fmt_ac_int(it, "seat_vent_l", 0, 3, out_path, out_cap);
+    } else if ((it = cJSON_GetObjectItemCaseSensitive(src, "seat_vent_r")) != NULL ||
+               (it = cJSON_GetObjectItemCaseSensitive(src, "passengerSeatVent")) != NULL) {
+        rc = dmsdp_fmt_ac_int(it, "seat_vent_r", 0, 3, out_path, out_cap);
+    } else if ((it = cJSON_GetObjectItemCaseSensitive(src, "wheel_heat")) != NULL ||
+               (it = cJSON_GetObjectItemCaseSensitive(src, "steeringWheelHeat")) != NULL) {
+        rc = dmsdp_fmt_ac_int(it, "wheel_heat", 0, 3, out_path, out_cap);
+    } else {
+        /* Also accept generic {"key":"...","value":...} format */
+        const cJSON *k = cJSON_GetObjectItemCaseSensitive(src, "key");
+        const cJSON *v = cJSON_GetObjectItemCaseSensitive(src, "value");
+        if (cJSON_IsString(k) && k->valuestring && v) {
+            if (strcmp(k->valuestring, "temp_l") == 0 || strcmp(k->valuestring, "temp_r") == 0) {
+                rc = dmsdp_fmt_ac_temp(v, k->valuestring, out_path, out_cap);
+            } else if (strcmp(k->valuestring, "fan") == 0) {
+                rc = dmsdp_fmt_ac_int(v, "fan", 0, 7, out_path, out_cap);
+            } else if (strcmp(k->valuestring, "ac") == 0 ||
+                       strcmp(k->valuestring, "defrost_front") == 0 ||
+                       strcmp(k->valuestring, "defrost_rear") == 0 ||
+                       strcmp(k->valuestring, "recirc") == 0) {
+                rc = dmsdp_fmt_ac_bool(v, k->valuestring, out_path, out_cap);
+            } else if (strcmp(k->valuestring, "seat_heat_l") == 0 ||
+                       strcmp(k->valuestring, "seat_heat_r") == 0 ||
+                       strcmp(k->valuestring, "seat_vent_l") == 0 ||
+                       strcmp(k->valuestring, "seat_vent_r") == 0 ||
+                       strcmp(k->valuestring, "wheel_heat") == 0) {
+                rc = dmsdp_fmt_ac_int(v, k->valuestring, 0, 3, out_path, out_cap);
+            }
+        }
+    }
+
+    cJSON_Delete(root);
+    return rc;
+}
+
+static int dmsdp_http_get_loopback(uint16_t port, const char *path,
+                                   char *resp_out, size_t resp_cap, int timeout_ms) {
+    if (!path || !resp_out || resp_cap < 2u) return -1;
+    resp_out[0] = '\0';
+
+    dmsdp_sock_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == DMSDP_INVALID_SOCK) return -1;
+
+    struct sockaddr_in sin;
+    memset(&sin, 0, sizeof(sin));
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons(port);
+    sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+#ifdef _WIN32
+    DWORD tv = (DWORD)((timeout_ms > 0) ? timeout_ms : 400);
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof(tv));
+#else
+    struct timeval tv;
+    int tms = (timeout_ms > 0) ? timeout_ms : 400;
+    tv.tv_sec = tms / 1000;
+    tv.tv_usec = (tms % 1000) * 1000;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+    if (connect(fd, (struct sockaddr *)&sin, sizeof(sin)) != 0) {
+        DMSDP_CLOSESOCK(fd);
+        return -1;
+    }
+
+    char req[320];
+    int rn = snprintf(req, sizeof(req),
+                      "GET %s HTTP/1.0\r\nHost: 127.0.0.1:%u\r\nConnection: close\r\n\r\n",
+                      path, (unsigned)port);
+    if (rn <= 0 || (size_t)rn >= sizeof(req) ||
+        dmsdp_send_all(fd, (const uint8_t *)req, (size_t)rn) != HICAR_OK) {
+        DMSDP_CLOSESOCK(fd);
+        return -1;
+    }
+
+    size_t got = 0u;
+    while (got + 1u < resp_cap) {
+        if (dmsdp_sock_wait_readable(fd, timeout_ms > 0 ? timeout_ms : 400) <= 0) break;
+#ifdef _WIN32
+        int n = recv(fd, resp_out + got, (int)(resp_cap - 1u - got), 0);
+#else
+        ssize_t n = recv(fd, resp_out + got, resp_cap - 1u - got, 0);
+#endif
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    resp_out[got] = '\0';
+    DMSDP_CLOSESOCK(fd);
+    return (got > 0u) ? (int)got : -1;
+}
+
+static void dmsdp_handle_veh_ctrl(hicar_dmsdp_t *ctx, int32_t type,
+                                  const uint8_t *data, size_t data_len) {
+    static uint32_t s_vc_logs = 0u;
+    if (s_vc_logs < 32u) {
+        char sample[961];
+        size_t cp = (data && data_len < sizeof(sample) - 1u) ? data_len : (sizeof(sample) - 1u);
+        if (!data) cp = 0u;
+        for (size_t i = 0u; i < cp; i++) {
+            unsigned char c = data[i];
+            sample[i] = (c >= 0x20u && c <= 0x7Eu) ? (char)c : '.';
+        }
+        sample[cp] = '\0';
+        s_vc_logs++;
+        HICAR_LOGI(DMSDP_TAG, "VehCtrl (%d) #%u (%zu B): %s",
+                   (int)type, (unsigned)s_vc_logs, data_len, sample);
+    }
+
+    if (type == 500) {
+        if (!dmsdp_flag_exists(HICAR_FLAG_VEH_CTRL_PROBE_REPLY)) return;
+        char caps_buf[1024];
+        bool backend_up = (dmsdp_http_get_loopback((uint16_t)HICAR_CLIMATE_HTTP_PORT,
+                                                   "/caps", caps_buf, sizeof(caps_buf), 400) > 0 &&
+                           strstr(caps_buf, "200") != NULL);
+        char reply[384];
+        /* Probe reply: strictly never advertises window/sunroof/door/lock/trunk control! */
+        int rn = snprintf(
+            reply, sizeof(reply),
+            "{\"service\":\"vehicleControl\",\"subService\":\"capability\",\"command\":1,"
+            "\"errorCode\":%d,\"data\":{\"climate\":%s,\"seatHeat\":%s,\"seatVent\":%s,"
+            "\"steeringWheelHeat\":%s,\"window\":false,\"doorLock\":false,\"trunk\":false}}",
+            backend_up ? 100000 : 100003,
+            backend_up ? "true" : "false",
+            backend_up ? "true" : "false",
+            backend_up ? "true" : "false",
+            backend_up ? "true" : "false");
+        if (rn > 0 && (size_t)rn < sizeof(reply)) {
+            int rc = dmsdp_ctrl_send_record(ctx, HICAR_DMSDP_MOD_APP, 500,
+                                            (const uint8_t *)reply, (size_t)rn);
+            HICAR_LOGI(DMSDP_TAG, "Replied VehCtrl capability probe (500) backend=%d rc=%d",
+                       backend_up ? 1 : 0, rc);
+        }
+        return;
+    }
+
+    if (type == 508) {
+        if (!dmsdp_flag_exists(HICAR_FLAG_ENABLE_VEH_CTRL)) return;
+        char path[128];
+        int prc = hicar_dmsdp_veh_ctrl_build_ac_path((const char *)data, data_len,
+                                                     path, sizeof(path));
+        if (prc == -2) {
+            HICAR_LOGW(DMSDP_TAG, "VehCtrl (508) BLOCKED by safety policy (window/door/lock/trunk forbidden)");
+            return;
+        }
+        if (prc <= 0) {
+            HICAR_LOGI(DMSDP_TAG, "VehCtrl (508) ignored: unsupported or unmapped JSON payload");
+            return;
+        }
+        char resp[512];
+        int hrc = dmsdp_http_get_loopback((uint16_t)HICAR_CLIMATE_HTTP_PORT,
+                                          path, resp, sizeof(resp), 400);
+        HICAR_LOGI(DMSDP_TAG, "VehCtrl (508) forwarded -> :%u%s (http_bytes=%d)",
+                   (unsigned)HICAR_CLIMATE_HTTP_PORT, path, hrc);
+    }
+}
+
 static void dmsdp_dispatch_one_record(hicar_dmsdp_t *ctx, uint32_t module, int32_t type,
                                       const uint8_t *data, size_t data_len) {
 
@@ -2624,7 +2926,19 @@ static void dmsdp_dispatch_one_record(hicar_dmsdp_t *ctx, uint32_t module, int32
         }
     }
 
-    /* Unverified module=1 types (e.g., 17/500/502/519/523): log compact sanitized JSON sample for future TBT/HUD mapping */
+    /* Module 1 type 500 (VehicleControlCapability) & type 508 (VehicleControl command).
+     * Default behavior: capture full sanitized JSON (up to 960 B, 32 records) for wire-spec
+     * verification without sending unverified replies. Opt-in runtime flags:
+     *   - /tmp/hicar_veh_ctrl_probe_reply : reply minimal capability JSON on type=500
+     *     after checking local 127.0.0.1:6001/caps (never claims window/door/lock/boot).
+     *   - /tmp/hicar_enable_veh_ctrl      : forward allowlisted type=508 climate/seat/wheel
+     *     commands to 127.0.0.1:6001/ac?k=&v=; hard-blocks window/sunroof/door/lock/trunk. */
+    if (module == HICAR_DMSDP_MOD_APP && (type == 500 || type == 508)) {
+        dmsdp_handle_veh_ctrl(ctx, type, data, data_len);
+        return;
+    }
+
+    /* Unverified module=1 types (e.g., 17/502/519): log compact sanitized JSON sample for future TBT/HUD mapping */
     static uint32_t s_unver_json_logs = 0u;
     if (data && data_len > 0u && data[0] == '{' && s_unver_json_logs < 12u) {
         char sample[224];

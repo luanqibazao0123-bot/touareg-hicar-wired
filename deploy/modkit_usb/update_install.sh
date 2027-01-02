@@ -1,5 +1,5 @@
 #!/bin/ksh
-# Touareg CR7 (MH2p / QNX 6.6) Huawei HiCar v2.0.13 - ModKit USB Update Installer
+# Touareg CR7 (MH2p / QNX 6.6) Huawei HiCar v2.0.14 - ModKit USB Update Installer
 # Based on v2.0.12 + Style 1 HD Monochrome Icon v1.1 (MirrorLink slot ONLY; ICCOA/CarLife/CarPlay UNTOUCHED).
 
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/app/armle/sbin:/mnt/app/armle/usr/sbin:/mnt/app/armle/bin:/mnt/app/armle/usr/bin:$PATH
@@ -26,7 +26,7 @@ SKIP_RESTART="${HICAR20_SKIP_RESTART:-${HICAR_SKIP_RESTART:-0}}"
 SKIP_EXEC="${HICAR20_SKIP_EXEC:-${HICAR_SKIP_EXEC:-0}}"
 
 echo "================================================================"
-echo " Touareg Huawei HiCar v2.0.13 - ModKit USB Installer"
+echo " Touareg Huawei HiCar v2.0.14 - ModKit USB Installer"
 echo " RELEASE_VERSION : ${RELEASE_VERSION:-unknown}"
 echo " OEM / REGION    : ${OEM:-unknown} / ${REGION:-unknown}"
 echo " SCOPE           : v2.0.12 base + Style 1 HD HiCar icon v1.1"
@@ -106,11 +106,11 @@ if [ -f "$SKIN_DIR/install_hicar_icon.sh" ]; then
         ICON_STATUS="installed_style1_hd_v1.1"
     else
         ICON_STATUS="warn_skipped (rc=$IRC; HiCar core intact)"
-        echo "[WARN] HD icon patch returned rc=$IRC; HiCar v2.0.13 core remains intact and functional!"
+        echo "[WARN] HD icon patch returned rc=$IRC; HiCar v2.0.14 core remains intact and functional!"
     fi
 fi
 
 ensure_modkit_rw
 
-echo "[USB INSTALL OK] VW_HiCar v2.0.13 (icon=$ICON_STATUS)"
+echo "[USB INSTALL OK] VW_HiCar v2.0.14 (icon=$ICON_STATUS)"
 exit 0

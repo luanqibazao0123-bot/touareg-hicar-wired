@@ -177,9 +177,20 @@ export_usb_logs_if_requested() {
         ifconfig -a 2>&1 || true
         echo "--- pfctl -sr (ncm0 / bcm0 / block) ---"
         pfctl -sr 2>&1 | awk '/ncm0|bcm0|block/ {print}' || true
-        echo "--- Head Unit Firmware ---"
+        echo "--- Head Unit Firmware & Skin/Config Summary (no secrets) ---"
         for vf in /mnt/system/img_ver.txt /mnt/persist_new/img_ver.txt; do
             [ -f "$vf" ] && { echo "[$vf]"; awk 'NR<=10 {print}' "$vf" 2>/dev/null || true; }
+        done
+        if [ -f "$APP_DIR/icon_on_mirrorlink" ]; then
+            echo "icon_on_mirrorlink=PRESENT ($(awk 'NR==1 {print $0}' "$APP_DIR/icon_on_mirrorlink" 2>/dev/null))"
+        else
+            echo "icon_on_mirrorlink=ABSENT"
+        fi
+        if [ -f /mnt/app/eso/hmi/lsd/Resources/skin3/images.mcf ]; then
+            ls -l /mnt/app/eso/hmi/lsd/Resources/skin3/images.mcf 2>/dev/null || true
+        fi
+        for cf in /mnt/persist_new/vw_hicar/video.conf /mnt/persist_new/vw_hicar/cluster_map.conf; do
+            [ -f "$cf" ] && { echo "[$cf]"; awk 'NR<=10 {print}' "$cf" 2>/dev/null || true; }
         done
         echo "--- usb -v ---"
         usb -v 2>&1 || true

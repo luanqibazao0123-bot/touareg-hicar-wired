@@ -273,6 +273,13 @@ int hicar_dmsdp_mic_packetize_aac(const uint8_t key[16], const uint8_t iv_opt[16
                                   const uint8_t *adts, size_t adts_len,
                                   uint8_t *out_frame, size_t out_cap);
 
+/* VehicleControl (module=1 type=508) strict allowlist mapper -> :6001 /ac?k=...&v=...
+ * Returns >0 (path length) on allowed climate/seat/wheel-heat command,
+ * -2 when blocked by hard safety policy (window/sunroof/door/lock/trunk/boot),
+ * -1 on malformed or unsupported JSON. */
+int hicar_dmsdp_veh_ctrl_build_ac_path(const char *json, size_t len,
+                                       char *out_path, size_t out_cap);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) Huawei HiCar One-Click Safe Uninstaller v2.0.0
+# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) Huawei HiCar One-Click Safe Uninstaller v2.0.14
 # Cleanly stops ModKit root supervisor & touareg_hicard, removes ModKit Persist hook,
 # surgically removes Huawei/Honor USB rules (0x12d1:*, 0x339b:*) and (when ICCOA is NOT
 # coexisting) 0x0bda:0x8771 without touching coexisting ICCOA rules or Apple 0x05ac,
@@ -115,7 +115,7 @@ extract_ign_sig() {
 }
 
 echo "================================================================"
-echo " Touareg CR7 (P2878) Huawei HiCar Uninstaller v2.0.0"
+echo " Touareg CR7 (P2878) Huawei HiCar Uninstaller v2.0.14"
 echo "================================================================"
 
 # Detect whether ICCOA CarLink coexists (if so, keep 0x0bda:0x8771 for wireless ICCOA!)
@@ -381,7 +381,7 @@ else
 fi
 
 echo "================================================================"
-echo " UNINSTALL_OK: Touareg Huawei HiCar v2.0.0 cleanly removed!"
+echo " UNINSTALL_OK: Touareg Huawei HiCar v2.0.14 cleanly removed!"
 echo "================================================================"
 
 if [ "$NO_REBOOT" = "0" ] && [ "$SKIP_RESTART" != "1" ]; then

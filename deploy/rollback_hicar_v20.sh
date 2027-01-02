@@ -1,5 +1,5 @@
 #!/bin/sh
-# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) Huawei HiCar v2.0.0 One-Click Atomic Rollback
+# Touareg CR7 (MH2p_CN_VWG36_P2878 / QNX 6.6) Huawei HiCar v2.0.14 One-Click Atomic Rollback
 # Restores pre-v2.0.0 (v1.2.x) touareg_hicard, VWHicarBridge.jar, smartphone_integrator.json
 # (and status_hicar.sh / uninstall_hicar.sh if backed up) atomically from
 # /mnt/persist_new/backup/hicar_pre_v20/, remounts RO, and restarts the service.
@@ -191,7 +191,7 @@ atomic_copy() {
 }
 
 echo "================================================================"
-echo " Touareg CR7 (MH2p P2878) Huawei HiCar v2.0.0 Atomic Rollback"
+echo " Touareg CR7 (MH2p P2878) Huawei HiCar v2.0.14 Atomic Rollback"
 echo " Backup source : $V20_BAK_DIR"
 echo " Target app    : $APP_DIR"
 echo " Target JAR    : $JARS_DIR/$JAR_NAME"
