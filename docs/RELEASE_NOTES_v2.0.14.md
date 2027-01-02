@@ -19,6 +19,10 @@
 - **增强 `hicar_logs` 自动导日志与 `status_hicar.sh`**：自动检测是否插有兼容的 **RTL8761B（`0BDA:8771`，如奥睿科 BTA-508）** 蓝牙棒、补收 `icon_on_mirrorlink` 状态、`images.mcf` 大小摘要、`video.conf`、`cluster_map.conf`、控车开关状态及 P2878 原厂 `audio.json` 黑名单 `[325]` 备注。
 - **换标脚本极端 `noexec` 加固与卸载清理**：`/tmp` 无法执行时临时挂载 `/mnt/app` 探测运行并回挂只读；非 P2878 皮肤清晰提示安全跳过换标（HiCar 核心正常可用）；卸载还原后清理 `/mnt/persist_new/backup/hicar_icon/`（严格保留 `*.orig`）。
 - **脚本版本横幅与测试统一为 `v2.0.14`**。
+- **复审加固修复（已同步重新构建上传）**：
+  - `deploy/status_hicar.sh`：移除 QNX BWK `awk` 不支持的 `IGNORECASE=1` 单行蓝牙棒检测，复用上方正确的多行 `RTL_USB` 检测（消除实车误报）；
+  - `src/hicar_dmsdp.c`：修复 `dmsdp_fmt_ac_bool` 子串误判（改全串忽略大小写匹配）、`dmsdp_fmt_ac_temp` `NaN`/越界穿透校验、`dmsdp_fmt_ac_int` `strtol` 溢出截断与小数校验、`dmsdp_http_status_is_200` 精确状态行判断、`dmsdp_json_has_forbidden_ctrl` 超深嵌套 fail-closed，以及 `vc_log_count` 改为真正的每会话 32 条；
+  - `uninstall_hicar_icon.sh`：补齐极端 `noexec` 分区下探测 `/mnt/app/eso/bin/apps` 前临时 `mount -uw` 及退出回挂只读。
 
 ---
 
@@ -26,10 +30,10 @@
 
 | 文件名 | 大小 | SHA-256 | 用途 |
 |---|---|---|---|
-| **[`touareg_hicar_usb_v2.0.14.zip`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_usb_v2.0.14.zip)** | `1,350,494 B` | `1b5c5160b5137bbaf83d27af192a3d05abcdcfade9b30bde1d603c141b82c98a` | **完整单 U 盘直刷包**（内置风格 1 高清图标 + 自动导日志） |
-| [`touareg_hicar_uninstall_usb_v2.0.14.zip`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_uninstall_usb_v2.0.14.zip) | `476,535 B` | `4b0b09ec6fd82784afd8a016d0a4f815d926826d03d3e0882ea2bc60af57c040` | 一键无损卸载包（保留 ICCOA/CarLife/CarPlay） |
-| [`touareg_hicar_hd_icon_v1.1.tar`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_hd_icon_v1.1.tar) | `337,920 B` | `f5973668bc662343bef751509297b01c7f88edef028809dbc257a899b9a429dd` | 独立风格 1 高清图标 SSH 增量包（刷机包已内置） |
-| [`SHA256SUMS_v2.0.14.txt`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/SHA256SUMS_v2.0.14.txt) | `299 B` | `0b442f7ac8d15d9439a6e63f40245b8c3f8e250a1ed80ec324a24023314ebcbf` | SHA-256 校验值清单 |
+| **[`touareg_hicar_usb_v2.0.14.zip`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_usb_v2.0.14.zip)** | `1,350,773 B` | `4b3461e3181c0de2157994a2db48a4dcf08ff3b73909f0666048329884611c03` | **完整单 U 盘直刷包**（内置风格 1 高清图标 + 自动导日志） |
+| [`touareg_hicar_uninstall_usb_v2.0.14.zip`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_uninstall_usb_v2.0.14.zip) | `476,596 B` | `974e8f8037673de351dafd2db931ba445a388b59a3e6858cf881821036b4b51f` | 一键无损卸载包（保留 ICCOA/CarLife/CarPlay） |
+| [`touareg_hicar_hd_icon_v1.1.tar`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/touareg_hicar_hd_icon_v1.1.tar) | `337,920 B` | `ad07d7be239769110dc6b3b5a3b85517528a541e3eea42aa7761646287922108` | 独立风格 1 高清图标 SSH 增量包（刷机包已内置） |
+| [`SHA256SUMS_v2.0.14.txt`](https://github.com/luanqibazao0123-bot/touareg-hicar-wired/releases/download/v2.0.14/SHA256SUMS_v2.0.14.txt) | `299 B` | `2b809ac4f56fcaf2292d6888a0fa742a69def192bb3d0ef22dd9bf8213ba80d7` | SHA-256 校验值清单 |
 
 ---
 

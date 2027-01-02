@@ -231,11 +231,11 @@ fi
 [ -f "$TMP_ROOT/hicar_enable_veh_ctrl" ] && echo "  [SWITCH] $TMP_ROOT/hicar_enable_veh_ctrl PRESENT (type=508 -> :6001 climate allowlist enabled)"
 echo "  [INFO]   P2878 OEM audio.json blacklist=[325]; check /tmp/hicar_debug.log for HFP/VehCtrl(500/508)"
 if command -v usb >/dev/null 2>&1; then
-    RTL_USB=$(usb -v 2>/dev/null | awk 'BEGIN{IGNORECASE=1} /0bda/ && /8771/ {c++} END{print c+0}')
-    if [ "$RTL_USB" -gt 0 ] 2>/dev/null; then
-        echo "  [BT-USB] RTL8761B (0BDA:8771) DETECTED ($RTL_USB hit) -> wireless HiCar hardware ready"
+    # Reuse multi-line BWK-awk result RTL_USB computed in section 2 (QNX awk lacks IGNORECASE)
+    if [ -n "$RTL_USB" ]; then
+        echo "  [BT-USB] RTL8761B (0BDA:8771/compat) DETECTED ($RTL_USB) -> wireless HiCar hardware ready"
     else
-        echo "  [BT-USB] RTL8761B (0BDA:8771) NOT DETECTED -> wired OK; wireless requires ORICO BTA-508 / RTL8761B dongle"
+        echo "  [BT-USB] RTL8761B (0BDA:8771/compat) NOT DETECTED -> wired OK; wireless requires ORICO BTA-508 / RTL8761B dongle"
     fi
 fi
 [ -f "$PERSIST_DIR/video.conf" ] && echo "  [CFG]    video.conf: $(awk 'NR<=4 {printf "%s ", $0} END{print ""}' "$PERSIST_DIR/video.conf" 2>/dev/null)"

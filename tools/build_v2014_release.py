@@ -511,10 +511,16 @@ find_tool_file() {
 }
 
 RUN_PATCHER_TMP=""
+APP_TMP_RW=0
 cleanup_all() {
     rm -rf "$STAGE_DIR" 2>/dev/null
     if [ -n "$RUN_PATCHER_TMP" ] && [ -f "$RUN_PATCHER_TMP" ]; then
         rm -f "$RUN_PATCHER_TMP" 2>/dev/null
+    fi
+    if [ "$APP_TMP_RW" = "1" ] && [ "$SKIP_MOUNT" != "1" ]; then
+        sync
+        mount -ur "$APP_ROOT" 2>/dev/null
+        APP_TMP_RW=0
     fi
 }
 trap 'cleanup_all' EXIT INT TERM HUP
@@ -548,6 +554,11 @@ if [ -n "${HICAR_SKIN_PATCHER_BIN:-}" ] && [ -x "$HICAR_SKIN_PATCHER_BIN" ]; the
 else
     for _cand_dir in "$TMP_ROOT" "$APP_ROOT/eso/bin/apps" "$STAGE_DIR"; do
         [ -d "$_cand_dir" ] || continue
+        if [ "$_cand_dir" = "$APP_ROOT/eso/bin/apps" ] && [ "$SKIP_MOUNT" != "1" ]; then
+            if mount -uw "$APP_ROOT" 2>/dev/null; then
+                APP_TMP_RW=1
+            fi
+        fi
         _cand="$_cand_dir/hicar_skin_patcher"
         if cp -f "$PATCHER" "$_cand" 2>/dev/null && chmod 755 "$_cand" 2>/dev/null; then
             if "$_cand" --version >/dev/null 2>&1; then

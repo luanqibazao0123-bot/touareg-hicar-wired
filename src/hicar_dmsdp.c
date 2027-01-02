@@ -15,6 +15,7 @@
 #include "cJSON.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +36,6 @@ static inline void dmsdp_mutex_lock(dmsdp_mutex_t *m)    { EnterCriticalSection(
 static inline void dmsdp_mutex_unlock(dmsdp_mutex_t *m)  { LeaveCriticalSection(m); }
 #else
 #include <arpa/inet.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -1317,6 +1317,7 @@ struct hicar_dmsdp {
     bool                 running;
     bool                 encrypted;
     bool                 local_info_sent;
+    uint32_t             vc_log_count;
 
     dmsdp_sock_t         biz20_listen_fd;
     dmsdp_sock_t         ctrl_listen_fd;
@@ -2396,7 +2397,8 @@ static bool dmsdp_is_forbidden_veh_ctrl_token(const char *s) {
 }
 
 static bool dmsdp_json_has_forbidden_ctrl(const cJSON *node, int depth) {
-    if (!node || depth > 6) return false;
+    if (!node) return false;
+    if (depth > 6) return true; /* fail-closed on deeply nested payloads */
     if (node->string && dmsdp_is_forbidden_veh_ctrl_token(node->string)) return true;
     if (cJSON_IsString(node) && node->valuestring &&
         dmsdp_is_forbidden_veh_ctrl_token(node->valuestring)) {
@@ -2411,12 +2413,17 @@ static bool dmsdp_json_has_forbidden_ctrl(const cJSON *node, int depth) {
 static int dmsdp_fmt_ac_bool(const cJSON *val, const char *key, char *out, size_t cap) {
     int b = -1;
     if (cJSON_IsBool(val)) b = cJSON_IsTrue(val) ? 1 : 0;
-    else if (cJSON_IsNumber(val)) b = (val->valueint != 0) ? 1 : 0;
-    else if (cJSON_IsString(val) && val->valuestring) {
-        if (strcmp(val->valuestring, "1") == 0 || dmsdp_str_contains_ci(val->valuestring, "on") ||
-            dmsdp_str_contains_ci(val->valuestring, "true")) b = 1;
-        else if (strcmp(val->valuestring, "0") == 0 || dmsdp_str_contains_ci(val->valuestring, "off") ||
-                 dmsdp_str_contains_ci(val->valuestring, "false")) b = 0;
+    else if (cJSON_IsNumber(val)) {
+        double d = val->valuedouble;
+        if (d == 0.0) b = 0;
+        else if (d == 1.0) b = 1;
+    } else if (cJSON_IsString(val) && val->valuestring) {
+        if (strcmp(val->valuestring, "1") == 0 ||
+            dmsdp_strcasecmp(val->valuestring, "on") == 0 ||
+            dmsdp_strcasecmp(val->valuestring, "true") == 0) b = 1;
+        else if (strcmp(val->valuestring, "0") == 0 ||
+                 dmsdp_strcasecmp(val->valuestring, "off") == 0 ||
+                 dmsdp_strcasecmp(val->valuestring, "false") == 0) b = 0;
     }
     if (b < 0) return -1;
     int n = snprintf(out, cap, "/ac?k=%s&v=%d", key, b);
@@ -2427,16 +2434,21 @@ static int dmsdp_fmt_ac_int(const cJSON *val, const char *key, int lo, int hi,
                             char *out, size_t cap) {
     int v = 0;
     if (cJSON_IsNumber(val)) {
-        v = val->valueint;
+        double d = val->valuedouble;
+        if (!(d >= (double)lo && d <= (double)hi)) return -1;
+        v = (int)d;
+        if ((double)v != d) return -1;
     } else if (cJSON_IsString(val) && val->valuestring && *val->valuestring) {
+        if (isspace((unsigned char)val->valuestring[0])) return -1;
         char *endp = NULL;
+        errno = 0;
         long lv = strtol(val->valuestring, &endp, 10);
-        if (!endp || *endp != '\0') return -1;
+        if (errno != 0 || !endp || *endp != '\0') return -1;
+        if (lv < (long)lo || lv > (long)hi) return -1;
         v = (int)lv;
     } else {
         return -1;
     }
-    if (v < lo || v > hi) return -1;
     int n = snprintf(out, cap, "/ac?k=%s&v=%d", key, v);
     return (n > 0 && (size_t)n < cap) ? n : -1;
 }
@@ -2446,13 +2458,16 @@ static int dmsdp_fmt_ac_temp(const cJSON *val, const char *key, char *out, size_
     if (cJSON_IsNumber(val)) {
         t = val->valuedouble;
     } else if (cJSON_IsString(val) && val->valuestring && *val->valuestring) {
+        if (isspace((unsigned char)val->valuestring[0])) return -1;
         char *endp = NULL;
+        errno = 0;
         t = strtod(val->valuestring, &endp);
-        if (!endp || *endp != '\0') return -1;
+        if (errno != 0 || !endp || *endp != '\0') return -1;
     } else {
         return -1;
     }
-    if (t < 16.0 || t > 29.5) return -1;
+    /* Negated range check rejects NaN, +/-Inf, and out-of-range values */
+    if (!(t >= 16.0 && t <= 29.5)) return -1;
     int half = (int)(t * 2.0 + 0.5);
     int whole = half / 2;
     int frac = (half % 2) ? 5 : 0;
@@ -2603,10 +2618,25 @@ static int dmsdp_http_get_loopback(uint16_t port, const char *path,
     return (got > 0u) ? (int)got : -1;
 }
 
+static bool dmsdp_http_status_is_200(const char *resp) {
+    if (!resp) return false;
+    return (strncmp(resp, "HTTP/1.", 7) == 0 &&
+            (resp[7] == '0' || resp[7] == '1') &&
+            resp[8] == ' ' &&
+            strncmp(resp + 9, "200", 3) == 0 &&
+            (resp[12] == ' ' || resp[12] == '\r' || resp[12] == '\n' || resp[12] == '\0'));
+}
+
 static void dmsdp_handle_veh_ctrl(hicar_dmsdp_t *ctx, int32_t type,
                                   const uint8_t *data, size_t data_len) {
-    static uint32_t s_vc_logs = 0u;
-    if (s_vc_logs < 32u) {
+    uint32_t log_idx = 0u;
+    dmsdp_mutex_lock(&ctx->mu);
+    if (ctx->vc_log_count < 32u) {
+        ctx->vc_log_count++;
+        log_idx = ctx->vc_log_count;
+    }
+    dmsdp_mutex_unlock(&ctx->mu);
+    if (log_idx > 0u) {
         char sample[961];
         size_t cp = (data && data_len < sizeof(sample) - 1u) ? data_len : (sizeof(sample) - 1u);
         if (!data) cp = 0u;
@@ -2615,9 +2645,8 @@ static void dmsdp_handle_veh_ctrl(hicar_dmsdp_t *ctx, int32_t type,
             sample[i] = (c >= 0x20u && c <= 0x7Eu) ? (char)c : '.';
         }
         sample[cp] = '\0';
-        s_vc_logs++;
         HICAR_LOGI(DMSDP_TAG, "VehCtrl (%d) #%u (%zu B): %s",
-                   (int)type, (unsigned)s_vc_logs, data_len, sample);
+                   (int)type, (unsigned)log_idx, data_len, sample);
     }
 
     if (type == 500) {
@@ -2625,7 +2654,7 @@ static void dmsdp_handle_veh_ctrl(hicar_dmsdp_t *ctx, int32_t type,
         char caps_buf[1024];
         bool backend_up = (dmsdp_http_get_loopback((uint16_t)HICAR_CLIMATE_HTTP_PORT,
                                                    "/caps", caps_buf, sizeof(caps_buf), 400) > 0 &&
-                           strstr(caps_buf, "200") != NULL);
+                           dmsdp_http_status_is_200(caps_buf));
         char reply[384];
         /* Probe reply: strictly never advertises window/sunroof/door/lock/trunk control! */
         int rn = snprintf(
@@ -3648,6 +3677,7 @@ static void dmsdp_run_ctrl_session(hicar_dmsdp_t *ctx, dmsdp_sock_t cfd) {
     ctx->ctrl_fd = cfd;
     ctx->encrypted = false;
     ctx->local_info_sent = false;
+    ctx->vc_log_count = 0u;
     ctx->self_cseq = 1u;
     if (ctx->udp_ka_fd != DMSDP_INVALID_SOCK) {
         DMSDP_CLOSESOCK(ctx->udp_ka_fd);
@@ -3962,6 +3992,7 @@ static void dmsdp_reset_session_state_locked(hicar_dmsdp_t *ctx, bool clear_phon
         ctx->stats.phone_hicar_major = 0;
     }
     ctx->local_info_sent         = false;
+    ctx->vc_log_count            = 0u;
     ctx->has_time_sync           = false;
     ctx->sync_phone_us           = 0u;
     ctx->sync_local_ms           = 0u;

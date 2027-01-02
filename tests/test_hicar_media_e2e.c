@@ -2858,14 +2858,29 @@ static void test_suite6_veh_ctrl_allowlist_and_safety(void) {
     CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"action\":\"unlock\"}", 19, path, sizeof(path)) == -2);
     CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"boot\":1}", 10, path, sizeof(path)) == -2);
 
-    /* Out-of-range & malformed payloads rejected (-1) */
+    /* Out-of-range, edge-case & malformed payloads rejected (-1) */
     CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"driverTemp\":40.0}", 19, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"driverTemp\":\"NaN\"}", 20, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"driverTemp\":\"inf\"}", 20, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"driverTemp\":\" 22.0\"}", 22, path, sizeof(path)) == -1);
     CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"fanSpeed\":9}", 14, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"fanSpeed\":2.9}", 16, path, sizeof(path)) == -1);
     CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"driverSeatHeat\":5}", 20, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"driverSeatHeat\":\"4294967298\"}", 31, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"acPower\":\"none\"}", 18, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"acPower\":\"condition\"}", 23, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"frontDefrost\":\"offset\"}", 25, path, sizeof(path)) == -1);
+    CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"acPower\":2}", 13, path, sizeof(path)) == -1);
     CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("not-json", 8, path, sizeof(path)) == -1);
     CHECK(hicar_dmsdp_veh_ctrl_build_ac_path("{\"unknown\":1}", 13, path, sizeof(path)) == -1);
 
-    printf("[PASS] Suite 6: VehCtrl 508 strict allowlist + hard safety blocks (window/sunroof/door/lock/trunk/boot)\n");
+    /* Deeply nested JSON (>6 levels) must fail-closed (-2) */
+    {
+        const char *deep = "{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":{\"f\":{\"g\":{\"h\":1}}}}}}}}";
+        CHECK(hicar_dmsdp_veh_ctrl_build_ac_path(deep, strlen(deep), path, sizeof(path)) == -2);
+    }
+
+    printf("[PASS] Suite 6: VehCtrl 508 strict allowlist + hard safety blocks + edge-case regressions\n");
 }
 
 int main(void) {

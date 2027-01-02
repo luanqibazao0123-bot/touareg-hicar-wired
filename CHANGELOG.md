@@ -22,6 +22,11 @@
   - `verify-mcf` 失败时清晰提示非 P2878 3,441 块皮肤或脏 CRC（安全跳过换标，核心正常）；
   - `uninstall_hicar_icon.sh` 还原成功后清理 `/mnt/persist_new/backup/hicar_icon/` 工具残留目录（保留 `*.orig`）。
 - **版本横幅与测试断言统一**：`src/hicar_common.h`、`deploy/install_hicar.sh`、`deploy/uninstall_hicar.sh`、`deploy/rollback_hicar_v20.sh`、`deploy/status_hicar.sh`、`deploy/modkit_usb/update_*.sh`、`tests/test_hicar_wireless_e2e.c`、`tools/build_host_tests.py` 全部统一为 `2.0.14`。
+- **代码复审加固（`v2.0.14` 原地修复更新）**：
+  - `deploy/status_hicar.sh`：移除 QNX BWK `awk` 不支持的 `IGNORECASE=1` 单行蓝牙棒检测，复用上方正确的多行 `RTL_USB` 检测；
+  - `src/hicar_dmsdp.c`：修复 `dmsdp_fmt_ac_bool` 子串误判（改用 `dmsdp_strcasecmp`）、`dmsdp_fmt_ac_temp` `NaN` 穿透校验、`dmsdp_fmt_ac_int` `strtol` 溢出截断与小数校验、`dmsdp_http_status_is_200` 精确状态行判断、`dmsdp_json_has_forbidden_ctrl` 超深嵌套 fail-closed、`vc_log_count` 每会话 32 条重置；
+  - `tools/build_v2014_release.py`（`uninstall_hicar_icon.sh`）：补齐极端 `noexec` 分区下探测 `/mnt/app/eso/bin/apps` 前临时 `mount -uw` 及退出回挂 RO；
+  - `tests/test_hicar_media_e2e.c`：补充上述全部边界回归断言。
 
 ## [2.0.13] - 2027-01-02
 
